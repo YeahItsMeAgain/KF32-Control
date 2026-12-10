@@ -527,27 +527,36 @@ export default function App() {
               {galleryItems.find((i) => i.path === galleryView)?.kind === "video" ? (
                 videoUrl ? (
                   <div className="player" ref={playerWrapRef}>
-                    <video
-                      ref={videoRef}
-                      src={videoUrl}
-                      playsInline
-                      autoPlay
-                      onClick={togglePlay}
-                      onPlay={() => setPlaying(true)}
-                      onPause={() => setPlaying(false)}
-                      onLoadedMetadata={(e) => setDuration(e.currentTarget.duration || 0)}
-                      onTimeUpdate={(e) => setCurTime(e.currentTarget.currentTime)}
-                      onEnded={() => setPlaying(false)}
-                    />
-                    {!playing && (
-                      <button
-                        className="player-bigplay"
+                    <div className="player-stage">
+                      <video
+                        ref={videoRef}
+                        src={videoUrl}
+                        crossOrigin="anonymous"
+                        playsInline
+                        autoPlay
                         onClick={togglePlay}
-                        aria-label="Play video"
-                      >
-                        <span>▶</span>
-                      </button>
-                    )}
+                        onPlay={() => setPlaying(true)}
+                        onPause={() => setPlaying(false)}
+                        onLoadedMetadata={(e) => setDuration(e.currentTarget.duration || 0)}
+                        onTimeUpdate={(e) => setCurTime(e.currentTarget.currentTime)}
+                        onEnded={() => setPlaying(false)}
+                        onError={(e) => {
+                          const err = e.currentTarget.error;
+                          setSavedMsg(
+                            `Video error ${err ? err.code : "?"}: ${err ? err.message : ""}`,
+                          );
+                        }}
+                      />
+                      {!playing && (
+                        <button
+                          className="player-bigplay"
+                          onClick={togglePlay}
+                          aria-label="Play video"
+                        >
+                          <span>▶</span>
+                        </button>
+                      )}
+                    </div>
                     <div className="player-bar">
                       <button
                         className="player-btn"

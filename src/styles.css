@@ -694,8 +694,17 @@ body {
   overflow: hidden;
   margin-top: 10px;
 }
+.player-stage {
+  position: relative;
+  background: #000;
+}
 .player video {
   width: 100%;
+  height: auto;
+  /* Cap the picture height to the viewport so the control bar
+     below stays visible without scrolling the panel. */
+  max-height: 56vh;
+  object-fit: contain;
   display: block;
   background: #000;
 }

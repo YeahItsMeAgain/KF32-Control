@@ -458,13 +458,26 @@ fn serve_recording_conn(mut stream: TcpStream, photos: PathBuf, videos: PathBuf)
     let mut parts = first.split_whitespace();
     let method = parts.next().unwrap_or("");
     let raw_path = parts.next().unwrap_or("").trim_start_matches('/');
+    // CORS + Private Network Access headers: the app page (secure
+    // tauri.localhost origin) fetching loopback media needs an
+    // explicit preflight approval or Chromium blocks the load
+    // ("resource is in more-private address space loopback").
+    const CORS: &str = "Access-Control-Allow-Origin: *\r\n\
+        Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\n\
+        Access-Control-Allow-Headers: Range, Content-Type\r\n\
+        Access-Control-Allow-Private-Network: true\r\n\
+        Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges\r\n";
     let respond = |stream: &mut TcpStream, status: &str, headers: &str| {
         let _ = write!(
             stream,
-            "HTTP/1.1 {status}\r\n{headers}Connection: close\r\n\r\n"
+            "HTTP/1.1 {status}\r\n{CORS}{headers}Connection: close\r\n\r\n"
         );
         let _ = stream.flush();
     };
+    if method == "OPTIONS" {
+        respond(&mut stream, "204 No Content", "Content-Length: 0\r\n");
+        return;
+    }
     if method != "GET" && method != "HEAD" {
         respond(
             &mut stream,
