@@ -693,9 +693,9 @@ body {
   border-radius: 12px;
   overflow: hidden;
   margin-top: 10px;
-  /* Fit the stage to the viewport height so the picture, control
-     bar, and panel heading all stay on screen without scrolling. */
-  width: min(100%, calc(48vh * 640 / 352));
+  /* Size from the panel space left after the header, back button
+     and control bar, so the whole player fits without scrolling. */
+  width: min(100%, calc((100dvh - 230px) * 640 / 352));
   margin-inline: auto;
 }
 .player-stage {
