@@ -890,21 +890,34 @@ async fn car_share_recording(
     }
 }
 
+/// Cap a plugin detail string before it goes into the rolling diagnostics
+/// log (the UI still receives the full text via the command result).
+fn short_detail(s: &str) -> String {
+    s.chars().take(300).collect()
+}
+
 #[tauri::command]
-async fn adb_status(app: AppHandle) -> Result<Value, String> {
+async fn adb_status(app: AppHandle, state: State<'_, AppState>) -> Result<Value, String> {
     #[cfg(target_os = "android")]
     {
-        match android_net::android::call::<Value>(&app, "adbStatus", json!({})).await {
+        match android_net::android::call_with_timeout::<Value>(&app, "adbStatus", json!({}), 20)
+            .await
+        {
             Ok(v) => Ok(v),
-            Err(e) => Ok(json!({
-                "pairedKeys": false, "secureSettingsGranted": false,
-                "wirelessDebuggingOn": false, "detail": format!("plugin error: {e}"),
-            })),
+            Err(e) => {
+                // Status is polled on every Diagnostics open; only failures
+                // go to the rolling log, successes would drown out the trace.
+                state.note("adb_status_error", &short_detail(&e));
+                Ok(json!({
+                    "pairedKeys": false, "secureSettingsGranted": false,
+                    "wirelessDebuggingOn": false, "detail": format!("plugin error: {e}"),
+                }))
+            }
         }
     }
     #[cfg(not(target_os = "android"))]
     {
-        let _ = app;
+        let _ = (app, state);
         Ok(json!({
             "pairedKeys": false, "secureSettingsGranted": false,
             "wirelessDebuggingOn": false, "detail": "Android-only feature.",
@@ -913,17 +926,38 @@ async fn adb_status(app: AppHandle) -> Result<Value, String> {
 }
 
 #[tauri::command]
-async fn adb_discover_pairing_port(app: AppHandle) -> Result<Value, String> {
+async fn adb_discover_pairing_port(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Value, String> {
     #[cfg(target_os = "android")]
     {
-        match android_net::android::call::<Value>(&app, "discoverPairingPort", json!({})).await {
-            Ok(v) => Ok(v),
-            Err(e) => Ok(json!({ "port": -1, "detail": format!("plugin error: {e}") })),
+        match android_net::android::call_with_timeout::<Value>(
+            &app,
+            "discoverPairingPort",
+            json!({}),
+            60,
+        )
+        .await
+        {
+            Ok(v) => {
+                let port = v.get("port").and_then(|p| p.as_i64()).unwrap_or(-1);
+                let detail = v.get("detail").and_then(|d| d.as_str()).unwrap_or("");
+                state.note(
+                    "adb_discover_pairing_port",
+                    &format!("port={port} {}", short_detail(detail)),
+                );
+                Ok(v)
+            }
+            Err(e) => {
+                state.note("adb_discover_pairing_port_error", &short_detail(&e));
+                Ok(json!({ "port": -1, "detail": format!("plugin error: {e}") }))
+            }
         }
     }
     #[cfg(not(target_os = "android"))]
     {
-        let _ = app;
+        let _ = (app, state);
         Ok(json!({ "port": -1, "detail": "Android-only feature." }))
     }
 }
@@ -938,17 +972,34 @@ async fn adb_pair(
     state.note("adb_pair", &format!("port={port}"));
     #[cfg(target_os = "android")]
     {
-        match android_net::android::call::<Value>(
+        match android_net::android::call_with_timeout::<Value>(
             &app,
             "pairAdb",
             json!({ "port": port, "code": code }),
+            90,
         )
         .await
         {
-            Ok(v) => Ok(v),
-            Err(e) => Ok(json!({
-                "paired": false, "granted": false, "detail": format!("plugin error: {e}"),
-            })),
+            Ok(v) => {
+                // The code itself is never logged; outcome + detail only.
+                let paired = v.get("paired").and_then(|p| p.as_bool()).unwrap_or(false);
+                let granted = v.get("granted").and_then(|g| g.as_bool()).unwrap_or(false);
+                let detail = v.get("detail").and_then(|d| d.as_str()).unwrap_or("");
+                state.note(
+                    "adb_pair_result",
+                    &format!("paired={paired} granted={granted} {}", short_detail(detail)),
+                );
+                Ok(v)
+            }
+            Err(e) => {
+                state.note(
+                    "adb_pair_result",
+                    &format!("plugin error: {}", short_detail(&e)),
+                );
+                Ok(json!({
+                    "paired": false, "granted": false, "detail": format!("plugin error: {e}"),
+                }))
+            }
         }
     }
     #[cfg(not(target_os = "android"))]
@@ -965,12 +1016,38 @@ async fn adb_enable_dual_now(app: AppHandle, state: State<'_, AppState>) -> Resu
     state.note("adb_enable_dual_now", "requested");
     #[cfg(target_os = "android")]
     {
-        match android_net::android::call::<Value>(&app, "enableDualWifiNow", json!({})).await {
-            Ok(v) => Ok(v),
-            Err(e) => Ok(json!({
-                "overlayApplied": false, "paired": false,
-                "secureSettingsGranted": false, "detail": format!("plugin error: {e}"),
-            })),
+        // The routine legitimately waits on Wi-Fi/adbd for a while (bounded
+        // in Kotlin); 300s caps a truly stuck native call.
+        match android_net::android::call_with_timeout::<Value>(
+            &app,
+            "enableDualWifiNow",
+            json!({}),
+            300,
+        )
+        .await
+        {
+            Ok(v) => {
+                let applied = v
+                    .get("overlayApplied")
+                    .and_then(|a| a.as_bool())
+                    .unwrap_or(false);
+                let detail = v.get("detail").and_then(|d| d.as_str()).unwrap_or("");
+                state.note(
+                    "adb_enable_dual_now_result",
+                    &format!("overlayApplied={applied} {}", short_detail(detail)),
+                );
+                Ok(v)
+            }
+            Err(e) => {
+                state.note(
+                    "adb_enable_dual_now_result",
+                    &format!("plugin error: {}", short_detail(&e)),
+                );
+                Ok(json!({
+                    "overlayApplied": false, "paired": false,
+                    "secureSettingsGranted": false, "detail": format!("plugin error: {e}"),
+                }))
+            }
         }
     }
     #[cfg(not(target_os = "android"))]

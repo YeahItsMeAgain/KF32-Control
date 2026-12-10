@@ -42,9 +42,11 @@ class MainActivity : TauriActivity() {
           this, Intent(this, DualWifiBootService::class.java),
         )
       }
-    } catch (e: Exception) {
-      // Never let startup permission housekeeping take the app down.
-      android.util.Log.e("KF32FPV", "startup permission setup failed", e)
+    } catch (t: Throwable) {
+      // Never let startup permission housekeeping take the app down — Throwable,
+      // not just Exception, so a linkage failure in the ADB classes on some
+      // ROM cannot crash every cold start either.
+      android.util.Log.e("KF32FPV", "startup permission setup failed", t)
     }
     mark("onCreate-setup-done")
   }
@@ -72,8 +74,8 @@ class MainActivity : TauriActivity() {
       File(filesDir, "startup.log").appendText(
         "${SystemClock.elapsedRealtime()} $stage\n"
       )
-    } catch (e: Exception) {
-      android.util.Log.e("KF32FPV", "startup mark failed: $stage", e)
+    } catch (t: Throwable) {
+      android.util.Log.e("KF32FPV", "startup mark failed: $stage", t)
     }
   }
 
@@ -95,8 +97,8 @@ class MainActivity : TauriActivity() {
           View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
           View.SYSTEM_UI_FLAG_LAYOUT_STABLE
     }
-    } catch (e: Exception) {
-      android.util.Log.e("KF32FPV", "hideSystemBars failed", e)
+    } catch (t: Throwable) {
+      android.util.Log.e("KF32FPV", "hideSystemBars failed", t)
     }
   }
 }

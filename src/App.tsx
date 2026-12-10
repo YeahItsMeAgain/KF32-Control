@@ -67,6 +67,9 @@ export default function App() {
   const [pairPort, setPairPort] = useState<number | null>(null);
   const [pairCode, setPairCode] = useState("");
   const [dualMsg, setDualMsg] = useState("");
+  // One self-ADB operation at a time: the native plugin serializes on a
+  // single executor, and stacked taps would queue minutes-long retries.
+  const [adbBusy, setAdbBusy] = useState<string | null>(null);
 
   const axesRef = useRef({ throttle: 0, steer: 0, buttons: 0 });
   // (Gravity tilt driving, snake/left/right pulse buttons, and the
@@ -151,8 +154,98 @@ export default function App() {
     }
     try {
       setAdbStatus(await platform.adbStatus());
-    } catch {
-      /* adb status is Android-only; ignore on desktop/mock failures */
+    } catch (e) {
+      // Surface it (desktop/mock fail too): a silent catch here makes a dead
+      // plugin indistinguishable from "not paired, no grant".
+      const text = `ADB status unavailable: ${String(e)}`;
+      setAdbStatus({
+        pairedKeys: false,
+        secureSettingsGranted: false,
+        wirelessDebuggingOn: false,
+        detail: text,
+      });
+      void platform.logDiagnostic("adb_status_error", text).catch(() => undefined);
+    }
+  };
+
+  // --- self-ADB Diagnostics actions: every path ends in visible text + a
+  // diagnostics-log line, and busy always resets (adapter calls are bounded). ---
+  const adbFail = (label: string, e: unknown) => {
+    const text = `${label} failed: ${String(e)}`;
+    setDualMsg(text);
+    void platform.logDiagnostic("adb_error", text).catch(() => undefined);
+  };
+
+  const runAdbDiscover = async () => {
+    if (adbBusy) return;
+    setAdbBusy("discover");
+    try {
+      const d = await platform.discoverPairingPort();
+      setPairPort(d.port > 0 ? d.port : null);
+      if (d.port > 0) setPairCode(""); // a fresh dialog means a fresh code
+      setDualMsg(d.detail);
+      void platform
+        .logDiagnostic("adb_discover", `port=${d.port}`)
+        .catch(() => undefined);
+    } catch (e) {
+      setPairPort(null);
+      adbFail("Finding the pairing port", e);
+    } finally {
+      setAdbBusy(null);
+    }
+  };
+
+  const runAdbPair = async () => {
+    if (!pairPort || adbBusy) return;
+    setAdbBusy("pair");
+    try {
+      const r = await platform.pairAdb(pairPort, pairCode);
+      setPairCode(""); // never retain the code after an attempt
+      setDualMsg(
+        r.paired
+          ? r.detail
+          : `${r.detail} Tap Find pairing port again for a fresh port and code.`,
+      );
+      void platform
+        .logDiagnostic("adb_pair_result", `paired=${r.paired} granted=${r.granted}`)
+        .catch(() => undefined);
+      if (!r.paired) setPairPort(null); // pairing ports are single-use-ish; do not retry stale
+      await refreshDiag();
+    } catch (e) {
+      setPairCode("");
+      setPairPort(null);
+      adbFail("Pairing", e);
+      setDualMsg((m) => `${m} Tap Find pairing port again for a fresh port and code.`);
+    } finally {
+      setAdbBusy(null);
+    }
+  };
+
+  const runAdbEnable = async () => {
+    if (adbBusy) return;
+    setAdbBusy("enable");
+    try {
+      const r = await platform.enableDualWifi();
+      setDualMsg(`${r.detail}${r.overlayApplied ? " ✓ dual Wi-Fi overlay is ON." : ""}`);
+      void platform
+        .logDiagnostic(
+          "adb_enable_result",
+          `overlayApplied=${r.overlayApplied} paired=${r.paired} granted=${r.secureSettingsGranted}`,
+        )
+        .catch(() => undefined);
+      await refreshDiag();
+    } catch (e) {
+      adbFail("Enabling dual Wi-Fi", e);
+    } finally {
+      setAdbBusy(null);
+    }
+  };
+
+  const openDevOptions = async () => {
+    try {
+      await platform.openWirelessDebuggingSettings();
+    } catch (e) {
+      adbFail("Opening Developer options", e);
     }
   };
 
@@ -797,21 +890,20 @@ export default function App() {
               Wireless debugging:{" "}
               {adbStatus ? (adbStatus.wirelessDebuggingOn ? "on" : "off") : "…"}
             </div>
+            {adbStatus && adbStatus.detail !== "ready" && (
+              <div className="hint">{adbStatus.detail}</div>
+            )}
             <div className="cmd-row">
               <button
                 className="chip-btn"
-                onClick={async () => {
-                  const d = await platform.discoverPairingPort();
-                  setPairPort(d.port > 0 ? d.port : null);
-                  setDualMsg(d.detail);
-                }}
+                disabled={adbBusy !== null}
+                onClick={() => void runAdbDiscover()}
               >
-                1. Find pairing port{pairPort ? ` (${pairPort})` : ""}
+                {adbBusy === "discover"
+                  ? "Finding…"
+                  : `1. Find pairing port${pairPort ? ` (${pairPort})` : ""}`}
               </button>
-              <button
-                className="chip-btn"
-                onClick={() => void platform.openWirelessDebuggingSettings()}
-              >
+              <button className="chip-btn" onClick={() => void openDevOptions()}>
                 Developer options
               </button>
             </div>
@@ -827,31 +919,22 @@ export default function App() {
                 maxLength={6}
                 placeholder="123456"
                 value={pairCode}
+                disabled={adbBusy !== null}
                 onChange={(e) => setPairCode(e.target.value.replace(/\D/g, ""))}
               />
               <button
                 className="chip-btn"
-                disabled={!pairPort || pairCode.length !== 6}
-                onClick={async () => {
-                  if (!pairPort) return;
-                  const r = await platform.pairAdb(pairPort, pairCode);
-                  setDualMsg(r.detail);
-                  await refreshDiag();
-                }}
+                disabled={!pairPort || pairCode.length !== 6 || adbBusy !== null}
+                onClick={() => void runAdbPair()}
               >
-                2. Pair &amp; grant
+                {adbBusy === "pair" ? "Pairing…" : "2. Pair & grant"}
               </button>
               <button
                 className="chip-btn"
-                onClick={async () => {
-                  const r = await platform.enableDualWifi();
-                  setDualMsg(
-                    `${r.detail}${r.overlayApplied ? " ✓ dual Wi-Fi overlay is ON." : ""}`,
-                  );
-                  await refreshDiag();
-                }}
+                disabled={adbBusy !== null}
+                onClick={() => void runAdbEnable()}
               >
-                3. Enable dual Wi-Fi now
+                {adbBusy === "enable" ? "Enabling… (can take a minute)" : "3. Enable dual Wi-Fi now"}
               </button>
             </div>
             {dualMsg && <p className="hint">{dualMsg}</p>}

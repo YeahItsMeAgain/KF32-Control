@@ -21,6 +21,32 @@ import type {
   RecordingResult,
 } from "./types";
 
+/**
+ * Bound a native call so the UI can never wait forever on a stuck invoke
+ * (its rejection is what the Diagnostics handlers turn into visible text).
+ */
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      reject(
+        new Error(
+          `${label} timed out after ${Math.round(ms / 1000)}s — the native ADB plugin did not answer. Wireless Debugging may be off or busy; retry in a moment.`,
+        ),
+      );
+    }, ms);
+    promise.then(
+      (v) => {
+        window.clearTimeout(timer);
+        resolve(v);
+      },
+      (e) => {
+        window.clearTimeout(timer);
+        reject(e);
+      },
+    );
+  });
+}
+
 export function createTauriPlatform(invoke: InvokeFn): Platform {
   return {
     async getStatus(): Promise<CarStatus> {
@@ -61,20 +87,37 @@ export function createTauriPlatform(invoke: InvokeFn): Platform {
       return invoke<DualWifiGuidance>("dual_wifi_guidance");
     },
     async adbStatus(): Promise<AdbStatus> {
-      return invoke<AdbStatus>("adb_status");
+      return withTimeout(invoke<AdbStatus>("adb_status"), 15_000, "ADB status");
     },
     async discoverPairingPort(): Promise<PairingDiscovery> {
-      return invoke<PairingDiscovery>("adb_discover_pairing_port");
+      return withTimeout(
+        invoke<PairingDiscovery>("adb_discover_pairing_port"),
+        45_000,
+        "Finding the pairing port",
+      );
     },
     async pairAdb(port: number, code: string): Promise<PairingResult> {
-      return invoke<PairingResult>("adb_pair", { port, code });
+      return withTimeout(
+        invoke<PairingResult>("adb_pair", { port, code }),
+        75_000,
+        "Pairing",
+      );
     },
     async enableDualWifi(): Promise<DualEnableResult> {
-      return invoke<DualEnableResult>("adb_enable_dual_now");
+      // The native routine waits on Wi-Fi/adbd (bounded in Kotlin); this cap
+      // is only a backstop so the button always comes back with an explanation.
+      return withTimeout(
+        invoke<DualEnableResult>("adb_enable_dual_now"),
+        240_000,
+        "Enabling dual Wi-Fi",
+      );
     },
     async openWirelessDebuggingSettings(): Promise<void> {
-      await invoke("open_wireless_debugging_settings").catch((e) =>
-        console.warn("open_wireless_debugging_settings", errorText(e)),
+      // Not swallowed: the caller surfaces failures in Diagnostics text.
+      await withTimeout(
+        invoke("open_wireless_debugging_settings"),
+        10_000,
+        "Opening Developer options",
       );
     },
     async startRelay(host: string): Promise<string> {

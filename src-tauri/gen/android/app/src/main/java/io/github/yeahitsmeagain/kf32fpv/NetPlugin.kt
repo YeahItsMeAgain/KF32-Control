@@ -6,7 +6,6 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
-import android.app.RemoteInput
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -24,6 +23,7 @@ import android.os.Looper
 import android.os.PatternMatcher
 import android.provider.Settings
 import androidx.core.content.FileProvider
+import androidx.core.app.NotificationCompat
 import android.util.Log
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
@@ -92,9 +92,55 @@ class NetPlugin(private val activity: Activity) : Plugin(activity) {
 
   private fun resolveOnUi(invoke: Invoke, obj: JSObject) {
     try {
-      activity.runOnUiThread { invoke.resolve(obj) }
-    } catch (e: Exception) {
-      Log.e("KF32Net", "resolve failed", e)
+      // Guard inside the lambda too: runOnUiThread only protects the posting,
+      // and a resolve after the Activity/WebView is gone must not crash main.
+      activity.runOnUiThread {
+        try {
+          invoke.resolve(obj)
+        } catch (t: Throwable) {
+          Log.e("KF32Net", "resolve failed", t)
+        }
+      }
+    } catch (t: Throwable) {
+      Log.e("KF32Net", "resolveOnUi failed", t)
+    }
+  }
+
+  private fun rejectOnUi(invoke: Invoke, message: String) {
+    try {
+      activity.runOnUiThread {
+        try {
+          invoke.reject(message)
+        } catch (t: Throwable) {
+          Log.e("KF32Net", "reject failed", t)
+        }
+      }
+    } catch (t: Throwable) {
+      Log.e("KF32Net", "rejectOnUi failed", t)
+    }
+  }
+
+  /**
+   * Run an ADB command on the plugin executor with a hard safety net: any
+   * Throwable escaping the task (including linkage Errors from libadb /
+   * Conscrypt on ROMs without them — an uncaught exception in this thread
+   * kills the process and the invoke would never settle) becomes an
+   * invoke.reject the Rust side surfaces as a "plugin error" detail.
+   */
+  private fun executeAdb(invoke: Invoke, label: String, task: () -> Unit) {
+    try {
+      executor.execute {
+        try {
+          task()
+        } catch (t: Throwable) {
+          if (t is InterruptedException) Thread.currentThread().interrupt()
+          Log.e("KF32Adb", "$label failed", t)
+          rejectOnUi(invoke, "$label failed: ${t.javaClass.simpleName}: ${t.message}")
+        }
+      }
+    } catch (t: Throwable) {
+      Log.e("KF32Adb", "$label could not be queued", t)
+      rejectOnUi(invoke, "$label failed: ${t.javaClass.simpleName}: ${t.message}")
     }
   }
 
@@ -323,13 +369,30 @@ class NetPlugin(private val activity: Activity) : Plugin(activity) {
     ) {
       try {
         activity.runOnUiThread {
-          activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 4216)
+          try {
+            activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 4216)
+          } catch (t: Throwable) {
+            Log.w("KF32Net", "POST_NOTIFICATIONS request failed: ${t.javaClass.simpleName}: ${t.message}")
+          }
         }
-      } catch (e: Exception) {
-        Log.w("KF32Net", "POST_NOTIFICATIONS request failed: ${e.message}")
+      } catch (t: Throwable) {
+        Log.w("KF32Net", "POST_NOTIFICATIONS request failed: ${t.javaClass.simpleName}: ${t.message}")
       }
     }
-    executor.execute {
+    executeAdb(invoke, "discoverPairingPort") {
+      if (Build.VERSION.SDK_INT < 30) {
+        val o = JSObject()
+        o.put("port", -1)
+        o.put("notificationPosted", false)
+        o.put(
+          "detail",
+          "Wireless debugging pairing needs Android 11 (API 30) or newer; this device " +
+            "is API ${Build.VERSION.SDK_INT}. Use the manual PC adb one-liner from the " +
+            "guidance above instead.",
+        )
+        resolveOnUi(invoke, o)
+        return@executeAdb
+      }
       val port = AdbMdnsDiscover.discoverPort(
         activity.applicationContext, AdbMdnsDiscover.TYPE_PAIRING, 20_000,
       )
@@ -364,24 +427,42 @@ class NetPlugin(private val activity: Activity) : Plugin(activity) {
   fun pairAdb(invoke: Invoke) {
     val args = try {
       invoke.parseArgs(PairAdbArgs::class.java)
-    } catch (e: Exception) {
-      invoke.reject("Invalid pair arguments: ${e.message}")
+    } catch (t: Throwable) {
+      rejectOnUi(invoke, "Invalid pair arguments: ${t.javaClass.simpleName}: ${t.message}")
       return
     }
-    executor.execute {
-      val (paired, granted) = AdbSelfClient.pairAndSelfGrant(
-        activity.applicationContext, "127.0.0.1", args.port, args.code,
-      )
+    // Validate before touching the network stack: a bogus port/code can only
+    // produce a confusing failure deep inside libadb.
+    val codeDigits = args.code.filter { it.isDigit() }
+    if (args.port !in 1..65535 || codeDigits.length != 6) {
       val o = JSObject()
-      o.put("paired", paired)
-      o.put("granted", granted)
+      o.put("paired", false)
+      o.put("granted", false)
       o.put(
         "detail",
-        when {
-          !paired -> "Pairing failed. Check the code, keep the Settings dialog open, connected to a trusted Wi-Fi, then retry."
-          granted -> "Paired and WRITE_SECURE_SETTINGS self-granted. Dual Wi-Fi can now be enabled after reboot automatically."
-          else -> "Paired, but the secure-settings self-grant was refused. On HyperOS enable " +
-            "\"USB debugging (Security settings)\" in Developer options, then pair again / use Enable now."
+        if (args.port !in 1..65535) {
+          "Invalid pairing port ${args.port}. Tap Find pairing port again."
+        } else {
+          "Pairing code must be exactly 6 digits."
+        },
+      )
+      resolveOnUi(invoke, o)
+      return
+    }
+    executeAdb(invoke, "pairAdb") {
+      val outcome = AdbSelfClient.pairAndSelfGrant(
+        activity.applicationContext, "127.0.0.1", args.port, codeDigits,
+      )
+      val o = JSObject()
+      o.put("paired", outcome.paired)
+      o.put("granted", outcome.granted)
+      o.put(
+        "detail",
+        if (outcome.paired) {
+          outcome.detail
+        } else {
+          "${outcome.detail} Tap Find pairing port again for a fresh port and code " +
+            "(pairing ports expire)."
         },
       )
       resolveOnUi(invoke, o)
@@ -390,7 +471,7 @@ class NetPlugin(private val activity: Activity) : Plugin(activity) {
 
   @Command
   fun enableDualWifiNow(invoke: Invoke) {
-    executor.execute {
+    executeAdb(invoke, "enableDualWifiNow") {
       val result = AdbSelfClient.runEnableDualWifi(activity.applicationContext) { msg ->
         Log.i("KF32Adb", msg)
       }
@@ -405,13 +486,30 @@ class NetPlugin(private val activity: Activity) : Plugin(activity) {
 
   @Command
   fun adbStatus(invoke: Invoke) {
-    val ctx = activity.applicationContext
+    // Runs before anything is guarded by the executor, so wrap it all: this
+    // is the first ADB entry point on Diagnostics open, and loading
+    // AdbSelfClient itself must not be able to take the process down.
     val o = JSObject()
-    o.put("pairedKeys", AdbSelfClient.pairedKeysExist(ctx))
-    o.put("secureSettingsGranted", AdbSelfClient.hasSecureSettings(ctx))
-    o.put("wirelessDebuggingOn", AdbSelfClient.wirelessDebuggingOn(ctx))
-    o.put("detail", "ready")
-    invoke.resolve(o)
+    try {
+      val ctx = activity.applicationContext
+      o.put("pairedKeys", AdbSelfClient.pairedKeysExist(ctx))
+      o.put("secureSettingsGranted", AdbSelfClient.hasSecureSettings(ctx))
+      o.put("wirelessDebuggingOn", AdbSelfClient.wirelessDebuggingOn(ctx))
+      o.put("detail", "ready")
+    } catch (t: Throwable) {
+      Log.e("KF32Adb", "adbStatus failed", t)
+      try {
+        o.put("pairedKeys", false)
+        o.put("secureSettingsGranted", false)
+        o.put("wirelessDebuggingOn", false)
+      } catch (t2: Throwable) { /* best effort */ }
+      o.put("detail", "plugin error: ${t.javaClass.simpleName}: ${t.message}")
+    }
+    try {
+      invoke.resolve(o)
+    } catch (t: Throwable) {
+      Log.e("KF32Net", "adbStatus resolve failed", t)
+    }
   }
 
   @Command
@@ -513,20 +611,28 @@ class NetPlugin(private val activity: Activity) : Plugin(activity) {
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
       }
       activity.startActivity(intent)
-    } catch (e: Exception) {
+    } catch (t: Throwable) {
       try {
         activity.startActivity(
           Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         )
-      } catch (e2: Exception) {
-        invoke.reject("Could not open Developer options: ${e2.message}")
+      } catch (t2: Throwable) {
+        Log.e("KF32Adb", "could not open Developer options", t2)
+        rejectOnUi(
+          invoke,
+          "Could not open Developer options: ${t2.javaClass.simpleName}: ${t2.message}",
+        )
         return
       }
     }
     val o = JSObject()
     o.put("opened", true)
-    invoke.resolve(o)
+    try {
+      invoke.resolve(o)
+    } catch (t: Throwable) {
+      Log.e("KF32Net", "openWirelessDebuggingSettings resolve failed", t)
+    }
   }
 }
 
@@ -549,9 +655,14 @@ object PairingNotifications {
   @Volatile private var pendingPort: Int = -1
 
   fun notificationsGranted(context: Context): Boolean =
-    Build.VERSION.SDK_INT < 33 ||
-      context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
-        PackageManager.PERMISSION_GRANTED
+    try {
+      Build.VERSION.SDK_INT < 33 ||
+        context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+          PackageManager.PERMISSION_GRANTED
+    } catch (t: Throwable) {
+      Log.w(TAG, "notificationsGranted failed: ${t.javaClass.simpleName}: ${t.message}")
+      false
+    }
 
   /** Port handoff for PairCodeReceiver: static field first, prefs as the durable copy. */
   fun storePort(context: Context, port: Int) {
@@ -559,8 +670,8 @@ object PairingNotifications {
     try {
       context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         .edit().putInt(KEY_PORT, port).commit()
-    } catch (e: Exception) {
-      Log.w(TAG, "storing pairing port failed: ${e.message}")
+    } catch (t: Throwable) {
+      Log.w(TAG, "storing pairing port failed: ${t.javaClass.simpleName}: ${t.message}")
     }
   }
 
@@ -568,8 +679,8 @@ object PairingNotifications {
     if (pendingPort > 0) return pendingPort
     val port = try {
       context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getInt(KEY_PORT, -1)
-    } catch (e: Exception) {
-      Log.w(TAG, "reading pairing port failed: ${e.message}")
+    } catch (t: Throwable) {
+      Log.w(TAG, "reading pairing port failed: ${t.javaClass.simpleName}: ${t.message}")
       -1
     }
     if (port > 0) pendingPort = port
@@ -585,8 +696,8 @@ object PairingNotifications {
           description = "Enter the wireless-debugging pairing code without leaving Settings"
         },
       )
-    } catch (e: Exception) {
-      Log.w(TAG, "pairing channel creation failed: ${e.message}")
+    } catch (t: Throwable) {
+      Log.w(TAG, "pairing channel creation failed: ${t.javaClass.simpleName}: ${t.message}")
     }
   }
 
@@ -595,7 +706,9 @@ object PairingNotifications {
     storePort(context, port)
     return try {
       ensureChannel(context)
-      val remoteInput = RemoteInput.Builder(KEY_CODE)
+      // androidx RemoteInput: matches NotificationCompat.Action's expectation
+      // (it bridges to the framework RemoteInput on API 20+ at build time).
+      val remoteInput = androidx.core.app.RemoteInput.Builder(KEY_CODE)
         .setLabel("Enter pairing code")
         .build()
       val intent = Intent(context, PairCodeReceiver::class.java).setAction(ACTION_PAIR_CODE)
@@ -606,24 +719,23 @@ object PairingNotifications {
         PendingIntent.FLAG_UPDATE_CURRENT
       }
       val pending = PendingIntent.getBroadcast(context.applicationContext, 0, intent, flags)
-      val action = Notification.Action.Builder(
-        android.graphics.drawable.Icon.createWithResource(
-          context.applicationContext, android.R.drawable.ic_menu_edit,
-        ),
-        "Enter pairing code", pending,
+      val action = NotificationCompat.Action.Builder(
+        android.R.drawable.ic_menu_edit, "Enter pairing code", pending,
       ).addRemoteInput(remoteInput).build()
-      val notif = Notification.Builder(context, CHANNEL_ID)
+      // NotificationCompat: the framework Builder(String channelId) constructor
+      // does not exist below API 26 and would throw NoSuchMethodError there.
+      val notif = NotificationCompat.Builder(context, CHANNEL_ID)
         .setContentTitle("KF32 FPV pairing")
         .setContentText("Pairing port $port found - enter the code shown in the Wireless Debugging pairing dialog")
         .setSmallIcon(android.R.drawable.ic_menu_edit)
-        .setVisibility(Notification.VISIBILITY_PRIVATE)
+        .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
         .addAction(action)
         .build()
       val nm = context.getSystemService(NotificationManager::class.java)
       nm?.notify(NOTIFICATION_ID, notif)
       nm != null
-    } catch (e: Exception) {
-      Log.e(TAG, "posting pairing notification failed", e)
+    } catch (t: Throwable) {
+      Log.e(TAG, "posting pairing notification failed", t)
       false
     }
   }
@@ -632,16 +744,16 @@ object PairingNotifications {
   fun postOutcome(context: Context, text: String) {
     try {
       ensureChannel(context)
-      val notif = Notification.Builder(context, CHANNEL_ID)
+      val notif = NotificationCompat.Builder(context, CHANNEL_ID)
         .setContentTitle("KF32 FPV pairing")
         .setContentText(text)
-        .setStyle(Notification.BigTextStyle().bigText(text))
+        .setStyle(NotificationCompat.BigTextStyle().bigText(text))
         .setSmallIcon(android.R.drawable.ic_menu_edit)
-        .setVisibility(Notification.VISIBILITY_PRIVATE)
+        .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
         .build()
       context.getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION_ID, notif)
-    } catch (e: Exception) {
-      Log.w(TAG, "posting pairing outcome failed: ${e.message}")
+    } catch (t: Throwable) {
+      Log.w(TAG, "posting pairing outcome failed: ${t.javaClass.simpleName}: ${t.message}")
     }
   }
 }
@@ -657,18 +769,18 @@ class PairCodeReceiver : BroadcastReceiver() {
     if (intent.action != null && intent.action != PairingNotifications.ACTION_PAIR_CODE) return
     val ctx = context.applicationContext
     val raw = try {
-      RemoteInput.getResultsFromIntent(intent)
+      androidx.core.app.RemoteInput.getResultsFromIntent(intent)
         ?.getCharSequence(PairingNotifications.KEY_CODE)?.toString()
-    } catch (e: Exception) {
-      Log.w("KF32Net", "extracting pairing code failed: ${e.message}")
+    } catch (t: Throwable) {
+      Log.w("KF32Net", "extracting pairing code failed: ${t.javaClass.simpleName}: ${t.message}")
       null
     }
     // Tolerate spaces/dashes from on-screen entry; adbd wants the bare digits.
     val code = raw.orEmpty().filter { it.isDigit() }
-    if (code.isEmpty()) {
+    if (code.length != 6) {
       PairingNotifications.postOutcome(
         ctx,
-        "No pairing code was entered. Type the 6-digit code from the Settings pairing dialog into the KF32 FPV pairing notification, or use the in-app code field in Diagnostics.",
+        "The pairing code must be exactly 6 digits. Type the 6-digit code from the Settings pairing dialog into the KF32 FPV pairing notification, or use the in-app code field in Diagnostics.",
       )
       return
     }
@@ -682,28 +794,49 @@ class PairCodeReceiver : BroadcastReceiver() {
     }
     // Replace the input action right away so the code can't be submitted twice.
     PairingNotifications.postOutcome(ctx, "Pairing with the entered code on port $port...")
-    val pending = goAsync()
-    Thread {
-      try {
-        val (paired, granted) = AdbSelfClient.pairAndSelfGrant(ctx, "127.0.0.1", port, code)
-        Log.i("KF32Net", "notification pairing paired=$paired granted=$granted port=$port")
-        PairingNotifications.postOutcome(
-          ctx,
-          when {
-            !paired -> "Pairing failed. Check the code, keep the Settings pairing dialog open, stay connected to a trusted Wi-Fi network, then tap Find pairing port in KF32 FPV again for a fresh code."
-            granted -> "Paired and WRITE_SECURE_SETTINGS self-granted. Dual Wi-Fi can now be enabled after reboot automatically."
-            else -> "Paired, but the secure-settings self-grant was refused. On HyperOS enable \"USB debugging (Security settings)\" in Developer options, then pair again or use Enable dual Wi-Fi now."
-          },
-        )
-      } catch (e: Exception) {
-        Log.e("KF32Net", "notification pairing crashed", e)
-        PairingNotifications.postOutcome(
-          ctx,
-          "Pairing failed: ${e.message}. Tap Find pairing port in KF32 FPV again and retry.",
-        )
-      } finally {
-        pending.finish()
-      }
-    }.start()
+    val pending = try {
+      goAsync()
+    } catch (t: Throwable) {
+      Log.e("KF32Net", "goAsync failed", t)
+      PairingNotifications.postOutcome(
+        ctx,
+        "Pairing failed (${t.javaClass.simpleName}: ${t.message}). Use the in-app code field in KF32 FPV Diagnostics instead.",
+      )
+      return
+    }
+    try {
+      Thread {
+        try {
+          val outcome = AdbSelfClient.pairAndSelfGrant(ctx, "127.0.0.1", port, code)
+          Log.i(
+            "KF32Net",
+            "notification pairing paired=${outcome.paired} granted=${outcome.granted} port=$port",
+          )
+          PairingNotifications.postOutcome(
+            ctx,
+            if (outcome.paired) {
+              outcome.detail
+            } else {
+              "${outcome.detail} Tap Find pairing port in KF32 FPV again for a fresh port and code."
+            },
+          )
+        } catch (t: Throwable) {
+          Log.e("KF32Net", "notification pairing crashed", t)
+          PairingNotifications.postOutcome(
+            ctx,
+            "Pairing failed (${t.javaClass.simpleName}: ${t.message}). Tap Find pairing port in KF32 FPV again and retry.",
+          )
+        } finally {
+          pending.finish()
+        }
+      }.start()
+    } catch (t: Throwable) {
+      Log.e("KF32Net", "notification pairing thread start failed", t)
+      pending.finish()
+      PairingNotifications.postOutcome(
+        ctx,
+        "Pairing failed (${t.javaClass.simpleName}: ${t.message}). Use the in-app code field in KF32 FPV Diagnostics instead.",
+      )
+    }
   }
 }

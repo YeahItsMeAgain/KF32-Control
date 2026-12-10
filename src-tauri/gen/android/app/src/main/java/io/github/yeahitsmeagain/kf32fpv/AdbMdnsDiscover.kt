@@ -5,84 +5,109 @@ import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Build
-import java.net.Inet4Address
+import android.util.Log
+import java.net.Inet6Address
 import java.net.NetworkInterface
+import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Minimal mDNS discovery for adbd's TLS services, used to find the
  * random pairing/connect ports without the user typing them.
  * Adapted from the techniques in mouldybread/adb-auto-enable (MIT).
+ *
+ * Never throws: NSD calls fail differently across OEMs (missing methods,
+ * RejectedExecutionException after teardown, IllegalArgumentException from
+ * double registration), and a failure here must surface as "no port found"
+ * in the UI, not as a dead process. Late/duplicate callbacks after a result
+ * was accepted are harmless (first valid port wins, latch is idempotent).
  */
 object AdbMdnsDiscover {
+
+  private const val TAG = "KF32Adb"
 
   const val TYPE_PAIRING = "_adb-tls-pairing._tcp"
   const val TYPE_CONNECT = "_adb-tls-connect._tcp"
 
   /** Returns the discovered port, or -1 when nothing answered in time. */
   fun discoverPort(context: Context, serviceType: String, timeoutMs: Long): Int {
-    val nsd = context.getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return -1
-    val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+    val nsd = try {
+      context.getSystemService(Context.NSD_SERVICE) as? NsdManager
+    } catch (t: Throwable) {
+      Log.w(TAG, "NsdManager unavailable: ${t.javaClass.simpleName}: ${t.message}")
+      null
+    } ?: return -1
+    val wifi = try {
+      context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+    } catch (t: Throwable) {
+      null
+    }
     var multicast: WifiManager.MulticastLock? = null
     try {
       multicast = wifi?.createMulticastLock("kf32fpv-adb-discovery")?.apply {
         setReferenceCounted(false)
         acquire()
       }
-    } catch (e: RuntimeException) {
+    } catch (t: Throwable) {
       // Multicast lock is best-effort; discovery still works when held by the system.
-      android.util.Log.w("KF32Adb", "multicast lock unavailable: ${e.message}")
+      Log.w(TAG, "multicast lock unavailable: ${t.javaClass.simpleName}: ${t.message}")
     }
 
     val port = AtomicInteger(-1)
     val latch = CountDownLatch(1)
-    val callbackRef = AtomicReference<NsdManager.ServiceInfoCallback?>()
+    val callbacks = Collections.synchronizedList(mutableListOf<NsdManager.ServiceInfoCallback>())
     val executor = Executors.newSingleThreadExecutor()
 
     val listener = object : NsdManager.DiscoveryListener {
       override fun onDiscoveryStarted(type: String?) {}
       override fun onDiscoveryStopped(type: String?) {}
-      override fun onStartDiscoveryFailed(type: String?, errorCode: Int) { latch.countDown() }
+      override fun onStartDiscoveryFailed(type: String?, errorCode: Int) {
+        Log.w(TAG, "NSD start discovery failed code=$errorCode type=$type")
+        latch.countDown()
+      }
       override fun onStopDiscoveryFailed(type: String?, errorCode: Int) {}
 
       override fun onServiceFound(info: NsdServiceInfo) {
         if (port.get() > 0) return
         if (Build.VERSION.SDK_INT >= 31) {
           val cb = object : NsdManager.ServiceInfoCallback {
-            override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) { latch.countDown() }
+            override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {
+              Log.w(TAG, "NSD service-info registration failed code=$errorCode")
+            }
             override fun onServiceInfoCallbackUnregistered() {}
             override fun onServiceLost() {}
             override fun onServiceUpdated(updated: NsdServiceInfo) {
               accept(updated)?.let { p ->
-                port.compareAndSet(-1, p)
-                latch.countDown()
+                if (port.compareAndSet(-1, p)) latch.countDown()
               }
             }
           }
-          callbackRef.set(cb)
+          callbacks.add(cb)
           try {
             nsd.registerServiceInfoCallback(info, executor, cb)
-          } catch (e: RuntimeException) {
-            latch.countDown()
+          } catch (t: Throwable) {
+            // Keep searching: another matched service may still resolve, and a
+            // failed registration must not abort the whole discovery.
+            Log.w(TAG, "registerServiceInfoCallback failed: ${t.javaClass.simpleName}: ${t.message}")
           }
         } else {
           @Suppress("DEPRECATION")
           try {
             nsd.resolveService(info, object : NsdManager.ResolveListener {
-              override fun onResolveFailed(info: NsdServiceInfo?, code: Int) { latch.countDown() }
+              override fun onResolveFailed(info: NsdServiceInfo?, code: Int) {
+                Log.w(TAG, "NSD resolve failed code=$code")
+              }
               override fun onServiceResolved(resolved: NsdServiceInfo) {
                 accept(resolved)?.let { p ->
-                  port.compareAndSet(-1, p)
+                  if (port.compareAndSet(-1, p)) latch.countDown()
                 }
-                latch.countDown()
               }
             })
-          } catch (e: RuntimeException) {
-            latch.countDown()
+          } catch (t: Throwable) {
+            Log.w(TAG, "resolveService failed: ${t.javaClass.simpleName}: ${t.message}")
           }
         }
       }
@@ -95,53 +120,85 @@ object AdbMdnsDiscover {
       latch.await(timeoutMs, TimeUnit.MILLISECONDS)
     } catch (e: InterruptedException) {
       Thread.currentThread().interrupt()
-    } catch (e: RuntimeException) {
-      android.util.Log.w("KF32Adb", "discovery failed: ${e.message}")
+    } catch (t: Throwable) {
+      Log.w(TAG, "discovery failed: ${t.javaClass.simpleName}: ${t.message}")
     } finally {
-      try { nsd.stopServiceDiscovery(listener) } catch (e: RuntimeException) { /* already stopped */ }
-      callbackRef.get()?.let {
-        try { nsd.unregisterServiceInfoCallback(it) } catch (e: RuntimeException) { /* best effort */ }
+      try { nsd.stopServiceDiscovery(listener) } catch (t: Throwable) { /* already stopped */ }
+      synchronized(callbacks) {
+        for (cb in callbacks) {
+          try { nsd.unregisterServiceInfoCallback(cb) } catch (t: Throwable) { /* best effort */ }
+        }
       }
-      executor.shutdownNow()
+      try { executor.shutdownNow() } catch (t: Throwable) { /* best effort */ }
       try {
         if (multicast?.isHeld == true) multicast.release()
-      } catch (e: RuntimeException) { /* best effort */ }
+      } catch (t: Throwable) { /* best effort */ }
     }
-    return port.get()
+    val found = port.get()
+    if (found > 0) Log.i(TAG, "mDNS $serviceType -> port $found")
+    else Log.w(TAG, "mDNS $serviceType -> nothing in ${timeoutMs}ms (wireless debugging on? dialog open?)")
+    return found
   }
 
-  /** Accept only endpoints that resolve to one of this device's own addresses. */
+  /**
+   * Accept only endpoints that resolve to one of this device's own addresses.
+   * The previous "accept any concrete port" fallback let a neighbouring
+   * phone's adbd win the race on shared Wi-Fi; its port then failed the
+   * loopback connect while the real (later) service was never resolved.
+   * Hosts are compared normalized (IPv6 zone ids stripped) and loopback
+   * counts as ours (some ROMs advertise 127.0.0.1 for the device's own adbd).
+   */
   private fun accept(info: NsdServiceInfo): Int? {
-    val p = info.port
-    if (p <= 0) return null
-    val locals = localIpv4Strings()
-    val hosts: List<String> = if (Build.VERSION.SDK_INT >= 34) {
-      @Suppress("NewApi")
-      info.hostAddresses.mapNotNull { it.hostAddress }
-    } else {
-      @Suppress("DEPRECATION")
-      listOfNotNull(info.host?.hostAddress)
+    val p = try {
+      info.port
+    } catch (t: Throwable) {
+      return null
     }
-    if (hosts.any { it in locals }) return p
-    // If none of our interface addresses matched (e.g. IPv6-only report),
-    // still accept a concrete port — the subsequent loopback connect to
-    // 127.0.0.1:<port> is the real test.
-    return if (hosts.isNotEmpty()) p else null
+    if (p <= 0) return null
+    val hosts: List<String> = try {
+      if (Build.VERSION.SDK_INT >= 34) {
+        @Suppress("NewApi")
+        info.hostAddresses.mapNotNull { it.hostAddress }
+      } else {
+        @Suppress("DEPRECATION")
+        listOfNotNull(info.host?.hostAddress)
+      }
+    } catch (t: Throwable) {
+      Log.w(TAG, "reading mDNS hosts failed: ${t.javaClass.simpleName}: ${t.message}")
+      emptyList()
+    }
+    if (hosts.isEmpty()) {
+      Log.w(TAG, "mDNS service port=$p resolved without any host address; ignoring")
+      return null
+    }
+    val locals = localAddressStrings()
+    val matched = hosts.any { normalize(it) in locals }
+    if (matched || locals.isEmpty()) return p
+    Log.w(TAG, "ignoring mDNS port $p: hosts=$hosts match none of local addresses $locals")
+    return null
   }
 
-  fun localIpv4Strings(): Set<String> {
+  private fun normalize(address: String): String =
+    address.trim().lowercase().substringBefore('%').trim('[', ']')
+
+  fun localAddressStrings(): Set<String> {
     val out = mutableSetOf<String>()
+    // adbd on some ROMs advertises a loopback address for its own service.
+    out.add("127.0.0.1")
+    out.add("::1")
     try {
       for (iface in NetworkInterface.getNetworkInterfaces()) {
         if (!iface.isUp || iface.isLoopback) continue
         for (addr in iface.inetAddresses) {
-          if (addr is Inet4Address && !addr.isLoopbackAddress) {
-            addr.hostAddress?.let { out.add(it) }
+          // Include IPv6: on IPv6-preferring networks the mDNS answer carries
+          // only v6 addresses, which an IPv4-only filter would never match.
+          if (addr is Inet6Address || addr.hostAddress != null) {
+            addr.hostAddress?.let { out.add(normalize(it)) }
           }
         }
       }
-    } catch (e: Exception) {
-      android.util.Log.w("KF32Adb", "local IP enumeration failed: ${e.message}")
+    } catch (t: Throwable) {
+      Log.w(TAG, "local IP enumeration failed: ${t.javaClass.simpleName}: ${t.message}")
     }
     return out
   }

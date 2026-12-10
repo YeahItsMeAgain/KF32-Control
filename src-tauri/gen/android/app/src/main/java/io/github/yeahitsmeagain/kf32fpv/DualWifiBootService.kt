@@ -14,10 +14,12 @@ import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import androidx.core.content.ContextCompat
+import androidx.core.app.NotificationCompat
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * After reboot: enable dual Wi-Fi via self-ADB, then stop.
@@ -33,6 +35,11 @@ class DualWifiBootService : Service() {
     private const val NOTIFICATION_ID = 1
     private const val MAX_ATTEMPTS = 3
     private const val RETRY_DELAY_MS = 10_000L
+
+    // The service is started from both BOOT_COMPLETED and every app launch;
+    // overlapping routines would race on the persisted ADB keys and double
+    // the shell commands, so only one may run at a time.
+    private val running = AtomicBoolean(false)
   }
 
   override fun onCreate() {
@@ -46,6 +53,11 @@ class DualWifiBootService : Service() {
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     startForegroundCompat("Waiting for Wi-Fi…")
+    if (!running.compareAndSet(false, true)) {
+      Log.i("KF32Boot", "dual-Wi-Fi routine already running; ignoring duplicate start")
+      return START_NOT_STICKY
+    }
+    try {
     Thread {
       val logFile = File(filesDir, "dualwifi-boot.log")
       val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
@@ -54,8 +66,8 @@ class DualWifiBootService : Service() {
         Log.i("KF32Boot", msg)
         try {
           logFile.appendText(line + "\n")
-        } catch (e: Exception) {
-          Log.w("KF32Boot", "boot log append failed: ${e.message}")
+        } catch (t: Throwable) {
+          Log.w("KF32Boot", "boot log append failed: ${t.javaClass.simpleName}: ${t.message}")
         }
       }
       // Stage updates follow the routine's own log lines, same notification id.
@@ -84,8 +96,10 @@ class DualWifiBootService : Service() {
               log(msg)
               stageFor(msg)
             }
-          } catch (e: Exception) {
-            log("boot routine attempt $attempt crashed: ${e.message}")
+          } catch (t: Throwable) {
+            if (t is InterruptedException) Thread.currentThread().interrupt()
+            Log.e("KF32Boot", "boot routine attempt $attempt crashed", t)
+            log("boot routine attempt $attempt crashed: ${t.javaClass.simpleName}: ${t.message}")
             null
           }
           if (result != null) {
@@ -120,13 +134,20 @@ class DualWifiBootService : Service() {
           },
         )
         log("boot routine finished success=$succeeded determinate=$determinate attempts=$attempt")
-      } catch (e: Exception) {
-        log("boot routine crashed: ${e.message}")
+      } catch (t: Throwable) {
+        Log.e("KF32Boot", "boot routine crashed", t)
+        log("boot routine crashed: ${t.javaClass.simpleName}: ${t.message}")
         updateNotification("Dual Wi-Fi setup failed - see dualwifi-boot.log")
       } finally {
+        running.set(false)
         stopSelf()
       }
     }.start()
+    } catch (t: Throwable) {
+      running.set(false)
+      Log.e("KF32Boot", "failed to start dual-Wi-Fi routine thread", t)
+      stopSelf()
+    }
     return START_NOT_STICKY
   }
 
@@ -147,10 +168,14 @@ class DualWifiBootService : Service() {
 
   private fun buildNotification(text: String): Notification {
     val nm = getSystemService(NotificationManager::class.java)
-    nm?.createNotificationChannel(
-      NotificationChannel(CHANNEL_ID, "Dual Wi-Fi setup", NotificationManager.IMPORTANCE_LOW)
-    )
-    return Notification.Builder(this, CHANNEL_ID)
+    if (Build.VERSION.SDK_INT >= 26) {
+      nm?.createNotificationChannel(
+        NotificationChannel(CHANNEL_ID, "Dual Wi-Fi setup", NotificationManager.IMPORTANCE_LOW)
+      )
+    }
+    // NotificationCompat: the framework Builder(String channelId) constructor
+    // does not exist below API 26 and would throw NoSuchMethodError there.
+    return NotificationCompat.Builder(this, CHANNEL_ID)
       .setContentTitle("KF32 FPV")
       .setContentText(text)
       .setSmallIcon(android.R.drawable.ic_menu_preferences)
@@ -160,17 +185,28 @@ class DualWifiBootService : Service() {
   private fun updateNotification(text: String) {
     try {
       getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION_ID, buildNotification(text))
-    } catch (e: Exception) {
-      Log.w("KF32Boot", "notification update failed: ${e.message}")
+    } catch (t: Throwable) {
+      Log.w("KF32Boot", "notification update failed: ${t.javaClass.simpleName}: ${t.message}")
     }
   }
 
   private fun startForegroundCompat(text: String) {
-    val notif = buildNotification(text)
-    if (Build.VERSION.SDK_INT >= 30) {
-      startForeground(NOTIFICATION_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
-    } else {
-      startForeground(NOTIFICATION_ID, notif)
+    try {
+      val notif = buildNotification(text)
+      if (Build.VERSION.SDK_INT >= 30) {
+        startForeground(NOTIFICATION_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+      } else {
+        startForeground(NOTIFICATION_ID, notif)
+      }
+    } catch (t: Throwable) {
+      // e.g. a ROM rejecting the connectedDevice type: retry plain rather
+      // than dying before the routine (and its diagnosable log) ever starts.
+      Log.e("KF32Boot", "startForeground with type failed; retrying plain", t)
+      try {
+        startForeground(NOTIFICATION_ID, buildNotification(text))
+      } catch (t2: Throwable) {
+        Log.e("KF32Boot", "startForeground failed", t2)
+      }
     }
   }
 }
@@ -178,14 +214,22 @@ class DualWifiBootService : Service() {
 class DualWifiBootReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
     if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
-    Log.i("KF32Boot", "BOOT_COMPLETED received, starting dual-Wi-Fi service")
-    val svc = Intent(context, DualWifiBootService::class.java)
     try {
+      // Quiet no-op until the user has paired once: starting the service (and
+      // its notification) on every boot of an unpaired install is pure spam,
+      // and the routine cannot do anything without keys anyway.
+      if (!AdbSelfClient.pairedKeysExist(context.applicationContext)) {
+        Log.i("KF32Boot", "BOOT_COMPLETED but not paired yet; skipping dual-Wi-Fi routine")
+        return
+      }
+      Log.i("KF32Boot", "BOOT_COMPLETED received, starting dual-Wi-Fi service")
+      val svc = Intent(context, DualWifiBootService::class.java)
       ContextCompat.startForegroundService(context, svc)
-    } catch (e: Exception) {
+    } catch (t: Throwable) {
       // Foreground-service start restrictions can reject a background start on
-      // some builds; the next app launch retries the same routine.
-      Log.e("KF32Boot", "startForegroundService failed: ${e.message}")
+      // some builds; the next app launch retries the same routine. A boot
+      // receiver must never crash boot itself, whatever the ROM throws.
+      Log.e("KF32Boot", "starting dual-Wi-Fi service failed", t)
     }
   }
 
@@ -205,8 +249,8 @@ class DualWifiBootReceiver : BroadcastReceiver() {
             PackageManager.DONT_KILL_APP,
           )
         }
-      } catch (e: Exception) {
-        Log.w("KF32Boot", "ensureEnabled failed: ${e.message}")
+      } catch (t: Throwable) {
+        Log.w("KF32Boot", "ensureEnabled failed: ${t.javaClass.simpleName}: ${t.message}")
       }
     }
   }
