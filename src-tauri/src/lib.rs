@@ -11,7 +11,8 @@
 mod android_net;
 mod relay;
 
-use std::net::UdpSocket;
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -34,6 +35,9 @@ pub struct AppState {
     /// export is a follow-up.
     photos_dir: PathBuf,
     videos_dir: PathBuf,
+    /// Ephemeral localhost port of the recordings file server used
+    /// by the in-app video player (range-streamed MP4 playback).
+    file_port: u16,
     /// The one control socket to (car_host, 7099), created at connect
     /// time and shared by drive packets, the 1 s heartbeat, reply
     /// acks and the receiver thread — mirroring the reference app's
@@ -389,6 +393,180 @@ fn car_stop_recording(state: State<'_, AppState>) -> Result<Value, String> {
     }))
 }
 
+/// Tiny localhost HTTP server for recording playback: the WebView
+/// media stack can't reliably play base64 data-URL MP4s, so the
+/// gallery player streams from here with Range support instead.
+/// Serves only plain basenames from the photos/videos dirs.
+fn start_recording_server(photos: PathBuf, videos: PathBuf) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("recordings server bind");
+    let port = listener
+        .local_addr()
+        .expect("recordings server addr")
+        .port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let photos = photos.clone();
+            let videos = videos.clone();
+            std::thread::spawn(move || serve_recording_conn(stream, photos, videos));
+        }
+    });
+    port
+}
+
+fn parse_range_header(value: &str) -> Option<(u64, u64)> {
+    // bytes=start-end or bytes=start- (single range; suffix ranges
+    // fall back to a full 200 response).
+    let spec = value.strip_prefix("bytes=")?;
+    let (start_s, end_s) = spec.split_once('-')?;
+    let start: u64 = start_s.trim().parse().ok()?;
+    let end: u64 = if end_s.trim().is_empty() {
+        u64::MAX
+    } else {
+        end_s.trim().parse().ok()?
+    };
+    Some((start, end))
+}
+
+fn serve_recording_conn(mut stream: TcpStream, photos: PathBuf, videos: PathBuf) {
+    let _ = stream.set_nodelay(true);
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    let mut reader = match stream.try_clone() {
+        Ok(s) => BufReader::new(s),
+        Err(_) => return,
+    };
+    let mut first = String::new();
+    if reader.read_line(&mut first).is_err() {
+        return;
+    }
+    let mut range: Option<(u64, u64)> = None;
+    loop {
+        let mut line = String::new();
+        match reader.read_line(&mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {
+                if line == "\r\n" || line == "\n" {
+                    break;
+                }
+                if let Some((k, v)) = line.split_once(':') {
+                    if k.trim().eq_ignore_ascii_case("range") {
+                        range = parse_range_header(v.trim());
+                    }
+                }
+            }
+        }
+    }
+    let mut parts = first.split_whitespace();
+    let method = parts.next().unwrap_or("");
+    let raw_path = parts.next().unwrap_or("").trim_start_matches('/');
+    let respond = |stream: &mut TcpStream, status: &str, headers: &str| {
+        let _ = write!(
+            stream,
+            "HTTP/1.1 {status}\r\n{headers}Connection: close\r\n\r\n"
+        );
+        let _ = stream.flush();
+    };
+    if method != "GET" && method != "HEAD" {
+        respond(
+            &mut stream,
+            "405 Method Not Allowed",
+            "Content-Length: 0\r\n",
+        );
+        return;
+    }
+    // Plain basenames only (JPG_<millis>.jpg / REC_<millis>.mp4).
+    if raw_path.contains('/') || raw_path.contains('\\') || raw_path.contains("..") {
+        respond(&mut stream, "404 Not Found", "Content-Length: 0\r\n");
+        return;
+    }
+    let mut found: Option<PathBuf> = None;
+    for dir in [&photos, &videos] {
+        let candidate = dir.join(raw_path);
+        if let (Ok(canon), Ok(dir_canon)) = (
+            std::fs::canonicalize(&candidate),
+            std::fs::canonicalize(dir),
+        ) {
+            if canon.parent() == Some(dir_canon.as_path()) && canon.is_file() {
+                found = Some(canon);
+                break;
+            }
+        }
+    }
+    let Some(file) = found else {
+        respond(&mut stream, "404 Not Found", "Content-Length: 0\r\n");
+        return;
+    };
+    let ext = file
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let mime = match ext.as_str() {
+        "jpg" => "image/jpeg",
+        "mp4" => "video/mp4",
+        "avi" => "video/x-msvideo",
+        _ => {
+            respond(&mut stream, "404 Not Found", "Content-Length: 0\r\n");
+            return;
+        }
+    };
+    let Ok(meta) = file.metadata() else {
+        respond(
+            &mut stream,
+            "500 Internal Server Error",
+            "Content-Length: 0\r\n",
+        );
+        return;
+    };
+    let size = meta.len();
+    let (start, end, status) = match range {
+        Some((a, b)) if a < size => (a, b.min(size - 1), "206 Partial Content"),
+        Some(_) => {
+            respond(
+                &mut stream,
+                "416 Range Not Satisfiable",
+                &format!("Content-Range: bytes */{size}\r\nContent-Length: 0\r\n"),
+            );
+            return;
+        }
+        None => (0, size.saturating_sub(1), "200 OK"),
+    };
+    let length = if size == 0 { 0 } else { end + 1 - start };
+    let range_header = if status.starts_with("206") {
+        format!("Content-Range: bytes {start}-{end}/{size}\r\n")
+    } else {
+        String::new()
+    };
+    let headers = format!(
+        "Content-Type: {mime}\r\nContent-Length: {length}\r\nAccept-Ranges: bytes\r\n{range_header}"
+    );
+    respond(&mut stream, status, &headers);
+    if method == "HEAD" || length == 0 {
+        return;
+    }
+    let Ok(mut f) = std::fs::File::open(&file) else {
+        return;
+    };
+    if f.seek(SeekFrom::Start(start)).is_err() {
+        return;
+    }
+    let mut remaining = length;
+    let mut buf = [0u8; 65536];
+    while remaining > 0 {
+        let want = remaining.min(buf.len() as u64) as usize;
+        match f.read(&mut buf[..want]) {
+            Ok(0) => break,
+            Ok(n) => {
+                if stream.write_all(&buf[..n]).is_err() {
+                    break;
+                }
+                remaining -= n as u64;
+            }
+            Err(_) => break,
+        }
+    }
+    let _ = stream.flush();
+}
+
 /// Resolve a UI-supplied recording path to a real file directly
 /// inside the photos/videos dirs (no traversal out of them).
 fn recording_file(state: &AppState, raw_path: &str) -> Result<PathBuf, String> {
@@ -576,7 +754,11 @@ async fn car_ensure_mp4(
 ) -> Result<Value, String> {
     let file = recording_file(&state, &path)?;
     let mp4 = ensure_mp4_file(&app, &state, &file).await?;
-    Ok(json!({ "path": mp4.display().to_string() }))
+    let name = mp4.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    Ok(json!({
+        "path": mp4.display().to_string(),
+        "url": format!("http://127.0.0.1:{}/{name}", state.file_port),
+    }))
 }
 
 #[tauri::command]
@@ -797,11 +979,13 @@ pub fn run() {
                 .path()
                 .video_dir()
                 .unwrap_or_else(|_| std::env::temp_dir().join("kf32-recordings/Movies"));
+            let file_port = start_recording_server(photos_dir.clone(), videos_dir.clone());
             let state = AppState {
                 log: Arc::new(Mutex::new(RollingLog::new(log_path))),
                 relay: relay::RelayManager::new(),
                 photos_dir,
                 videos_dir,
+                file_port,
                 drive_sock: Mutex::new(None),
                 car_host: Mutex::new(kf32_core::protocol::CAR_IP.to_string()),
                 control_open: AtomicBool::new(false),

@@ -21,6 +21,13 @@ function fmtTime(ms: number): string {
   return ms > 0 ? new Date(ms).toLocaleString() : "";
 }
 
+function fmtClock(sec: number): string {
+  if (!Number.isFinite(sec) || sec < 0) sec = 0;
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
+
 export default function App() {
   const [status, setStatus] = useState<CarStatus | null>(null);
   const [busy, setBusy] = useState(false);
@@ -47,6 +54,11 @@ export default function App() {
   const [galleryThumbs, setGalleryThumbs] = useState<Record<string, string>>({});
   const [galleryView, setGalleryView] = useState<string | null>(null);
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const playerWrapRef = useRef<HTMLDivElement | null>(null);
+  const [playing, setPlaying] = useState(false);
+  const [curTime, setCurTime] = useState(0);
+  const [duration, setDuration] = useState(0);
   const [relayInfo, setRelayInfo] = useState("");
   const [adbStatus, setAdbStatus] = useState<AdbStatus | null>(null);
   const [pairPort, setPairPort] = useState<number | null>(null);
@@ -285,14 +297,39 @@ export default function App() {
   const openVideo = async (item: RecordingItem) => {
     setGalleryView(item.path);
     setVideoUrl(null);
+    setPlaying(false);
+    setCurTime(0);
+    setDuration(0);
     try {
       setSavedMsg("Preparing video (converting to MP4 if needed)…");
-      const mp4 = await platform.ensureMp4(item.path);
-      const url = await platform.readRecordingData(mp4);
+      const url = await platform.ensureMp4(item.path);
       setVideoUrl(url);
       setSavedMsg("");
     } catch (e) {
       setSavedMsg(`Could not prepare video: ${String(e)}`);
+    }
+  };
+
+  const togglePlay = () => {
+    const v = videoRef.current;
+    if (!v) return;
+    if (v.paused) void v.play().catch(() => undefined);
+    else v.pause();
+  };
+
+  const seekTo = (value: number) => {
+    const v = videoRef.current;
+    if (v) v.currentTime = value;
+    setCurTime(value);
+  };
+
+  const toggleFullscreen = () => {
+    const el = playerWrapRef.current;
+    if (!el) return;
+    if (document.fullscreenElement) {
+      void document.exitFullscreen().catch(() => undefined);
+    } else if (el.requestFullscreen) {
+      void el.requestFullscreen().catch(() => undefined);
     }
   };
 
@@ -489,7 +526,58 @@ export default function App() {
               </button>
               {galleryItems.find((i) => i.path === galleryView)?.kind === "video" ? (
                 videoUrl ? (
-                  <video className="gallery-full" src={videoUrl} controls playsInline autoPlay />
+                  <div className="player" ref={playerWrapRef}>
+                    <video
+                      ref={videoRef}
+                      src={videoUrl}
+                      playsInline
+                      autoPlay
+                      onClick={togglePlay}
+                      onPlay={() => setPlaying(true)}
+                      onPause={() => setPlaying(false)}
+                      onLoadedMetadata={(e) => setDuration(e.currentTarget.duration || 0)}
+                      onTimeUpdate={(e) => setCurTime(e.currentTarget.currentTime)}
+                      onEnded={() => setPlaying(false)}
+                    />
+                    {!playing && (
+                      <button
+                        className="player-bigplay"
+                        onClick={togglePlay}
+                        aria-label="Play video"
+                      >
+                        <span>▶</span>
+                      </button>
+                    )}
+                    <div className="player-bar">
+                      <button
+                        className="player-btn"
+                        onClick={togglePlay}
+                        aria-label={playing ? "Pause" : "Play"}
+                      >
+                        {playing ? "❚❚" : "▶"}
+                      </button>
+                      <input
+                        className="player-seek"
+                        type="range"
+                        min={0}
+                        max={duration || 0}
+                        step={0.1}
+                        value={curTime}
+                        onChange={(e) => seekTo(parseFloat(e.target.value))}
+                        aria-label="Seek"
+                      />
+                      <span className="player-time">
+                        {fmtClock(curTime)} / {fmtClock(duration)}
+                      </span>
+                      <button
+                        className="player-btn"
+                        onClick={toggleFullscreen}
+                        aria-label="Fullscreen"
+                      >
+                        ⛶
+                      </button>
+                    </div>
+                  </div>
                 ) : (
                   <p className="gallery-empty">Preparing video… converting to MP4 if needed.</p>
                 )

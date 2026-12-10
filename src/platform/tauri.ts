@@ -105,8 +105,8 @@ export function createTauriPlatform(invoke: InvokeFn): Platform {
       await invoke("car_share_recording", { path, kind });
     },
     async ensureMp4(path: string): Promise<string> {
-      const r = await invoke<{ path: string }>("car_ensure_mp4", { path });
-      return r.path;
+      const r = await invoke<{ path: string; url: string }>("car_ensure_mp4", { path });
+      return r.url;
     },
     async diagnosticsText(): Promise<string> {
       return invoke<string>("diagnostics_text");
