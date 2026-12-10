@@ -112,22 +112,37 @@ jobs:
           KF32FPV_KEY_ALIAS: ${{ secrets.KF32FPV_KEY_ALIAS }}
 
       # Publish with the runner's gh + GITHUB_TOKEN. Uses curated notes
-      # from docs/release-<tag>.md when present, else auto-generated.
+      # from docs/release-<version>.md when present, else auto-generated.
+      # Upserts when the release already exists (tag re-push).
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           TAG="${{ github.ref_name }}"
+          VERSION="${TAG#v}"
           NOTES_FLAG="--generate-notes"
-          if [[ -f "docs/release-${TAG}.md" ]]; then
-            NOTES_FLAG="--notes-file docs/release-${TAG}.md"
+          if [[ -f "docs/release-${VERSION}.md" ]]; then
+            NOTES_FLAG="--notes-file docs/release-${VERSION}.md"
           fi
-          # shellcheck disable=SC2086
-          gh release create "$TAG" \
-            dist-release/KF32FPV-*.apk \
-            dist-release/SHA256SUMS.txt \
-            --repo "${{ github.repository }}" \
-            --title "KF32 FPV ${TAG#v}" \
-            $NOTES_FLAG \
-            --latest
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              dist-release/KF32FPV-*.apk \
+              dist-release/SHA256SUMS.txt \
+              --clobber --repo "${{ github.repository }}"
+            # shellcheck disable=SC2086
+            gh release edit "$TAG" \
+              --repo "${{ github.repository }}" \
+              --title "KF32 FPV ${VERSION}" \
+              $NOTES_FLAG \
+              --latest
+          else
+            # shellcheck disable=SC2086
+            gh release create "$TAG" \
+              dist-release/KF32FPV-*.apk \
+              dist-release/SHA256SUMS.txt \
+              --repo "${{ github.repository }}" \
+              --title "KF32 FPV ${VERSION}" \
+              $NOTES_FLAG \
+              --latest
+          fi
