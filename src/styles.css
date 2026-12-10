@@ -645,6 +645,11 @@ body {
   gap: 6px;
   min-width: 0;
 }
+.gallery-item .tgl {
+  /* .tgl defaults to flex: 1 1 0 (row contexts); in this column tile
+     that shrinks/clips the button text. */
+  flex: 0 0 auto;
+}
 .gallery-thumb {
   width: 100%;
   aspect-ratio: 640 / 352;

@@ -2,21 +2,29 @@
 
 [![Check](https://github.com/YeahItsMeAgain/KF32-Control/actions/workflows/check.yml/badge.svg?branch=master)](https://github.com/YeahItsMeAgain/KF32-Control/actions/workflows/check.yml)
 
+<p align="center">
+  <img src="docs/assets/logo.png" width="150" alt="KF32 FPV logo">
+</p>
+
 An open-source Android driving app for the KF32 MAX 1:64 mini RC car
+([product page](https://vehiclelights.site/products/new-kf32-max-1-64-rc-mini-climbing-alloy-video-car-with-led-light-hd-camera-radio-remote-control-vehicle-toy-for-kids-best-gifts))
 (`WIFI-UFO-*` camera module): connect to the car's hotspot, watch the
 live FPV feed, and drive from your phone — **while staying on your home
 Wi-Fi** where the phone allows it. No account, no cloud, no telemetry.
 Built by/for the owner and friends; sideloaded signed APKs, MIT licence.
 
-**Status: 0.6.0.** Rust protocol core (audit-corrected against the
-reference app) + driving UI + platform seam are done; the Android
-plugin (Wi-Fi specifier connect with process binding, self-ADB
-dual-Wi-Fi enablement with boot receiver and notification pairing,
-mDNS pairing discovery), the RTSP→MJPEG relay, and photo/video
-recording (JPG photos and MJPEG AVI from relay frames, saved locally
-in app-private storage) are implemented, and debug APKs build —
-on-device verification of pairing/dual/video/drive mapping is the
-next step. See [`docs/ANDROID_PLATFORM.md`](docs/ANDROID_PLATFORM.md).
+**Status: 0.6.0 (first public release).** Rust protocol core
+(audit-corrected against the reference app) + driving UI + platform
+seam; Android plugin (Wi-Fi specifier connect with process binding,
+self-ADB dual-Wi-Fi enablement with boot receiver and notification
+pairing, mDNS pairing discovery); RTSP→MJPEG relay with RFC 2435
+header reconstruction; and photo/video recording (JPG photos and
+MJPEG AVI from relay frames, saved to Pictures/Movies with an
+in-app gallery and Android share sheet) are implemented and
+verified on device (dual Wi-Fi, live video, driving). See
+[`docs/ANDROID_PLATFORM.md`](docs/ANDROID_PLATFORM.md).
+
+**Latest release 0.6.0** · `io.github.yeahitsmeagain.kf32fpv` · Android API 24+ (arm64-v8a, sideload)
 
 ## Features
 
@@ -25,11 +33,39 @@ next step. See [`docs/ANDROID_PLATFORM.md`](docs/ANDROID_PLATFORM.md).
   internet stays up (`wlan0`) while the car takes a secondary interface
   (`wlan1`); otherwise the app falls back cleanly to replacement mode
   with cellular internet.
-- **Easy driving:** big twin/car sticks, speed slider, emergency stop,
-  gravity mode, LED/flip toggles, photo/video recording + album.
-- **FPV video:** RTSP MJPEG from the car relayed to the WebView.
+- **Easy driving:** big twin/car sticks, speed slider and flip-video
+  in a collapsible dock menu (the view stays clear), photo/video
+  recording with an in-app gallery and Android share sheet.
+- **FPV video:** RTSP MJPEG from the car relayed to the WebView,
+  with RFC 2435 restart-marker/quant-table reconstruction and
+  in-app relay diagnostics.
 - **Diagnostics:** rolling log with one-tap copy/export, in the
   PocketLibrary style — the log is what makes field bug reports useful.
+
+## Screenshots
+
+<table>
+  <tr>
+    <td align="center" valign="top">
+      <img src="docs/assets/screenshots/driving.png" width="380" alt="Driving view with sticks and collapsed menu">
+      <br><sub>Driving view</sub>
+    </td>
+    <td align="center" valign="top">
+      <img src="docs/assets/screenshots/menu.png" width="380" alt="Drive controls menu">
+      <br><sub>Controls menu</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" valign="top">
+      <img src="docs/assets/screenshots/gallery.png" width="380" alt="Recordings gallery">
+      <br><sub>Recordings gallery</sub>
+    </td>
+    <td align="center" valign="top">
+      <img src="docs/assets/logo.png" width="220" alt="KF32 FPV logo">
+      <br><sub>Logo</sub>
+    </td>
+  </tr>
+</table>
 
 ## Hardware facts (verified on POCO X8 Pro, klee, Android 16/HyperOS)
 
@@ -59,10 +95,11 @@ shell in `src-tauri/`, React UI behind the single `src/platform/` seam
 
 ### Releases
 
-Signed release APKs will be attached to GitHub Releases as
-`KF32FPV-<version>.apk`, with a `SHA256SUMS.txt` alongside — verify a
-download with `sha256sum -c SHA256SUMS.txt` before sideloading. Debug
-builds are for development only, not for sharing as releases.
+Signed release APKs are attached to
+[GitHub Releases](https://github.com/YeahItsMeAgain/KF32-Control/releases)
+as `KF32FPV-<version>.apk`, with a `SHA256SUMS.txt` alongside — verify
+a download with `sha256sum -c SHA256SUMS.txt` before sideloading.
+Debug builds are for development only, not for sharing as releases.
 
 ## Licence
 

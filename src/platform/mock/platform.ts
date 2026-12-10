@@ -195,8 +195,8 @@ export function createMockPlatform(): Platform {
       ];
     },
     async readRecordingData(_path: string): Promise<string> {
-      // 1x1 transparent PNG stand-in for simulated thumbnails.
-      return "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=";
+      // Gradient stand-in frame for simulated thumbnails.
+      return "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='640' height='352'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%235FA88F'/%3E%3Cstop offset='1' stop-color='%23B48A4C'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='640' height='352' fill='url(%23g)'/%3E%3C/svg%3E";
     },
     async shareRecording(path: string, kind: "photo" | "video"): Promise<void> {
       note(`shareRecording (simulated) ${kind} ${path}`);
