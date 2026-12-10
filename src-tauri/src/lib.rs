@@ -444,7 +444,9 @@ fn car_list_recordings(state: State<'_, AppState>) -> Result<Value, String> {
                 .and_then(|e| e.to_str())
                 .unwrap_or("")
                 .to_ascii_lowercase();
-            if (kind == "photo" && ext != "jpg") || (kind == "video" && ext != "avi") {
+            if (kind == "photo" && ext != "jpg")
+                || (kind == "video" && ext != "avi" && ext != "mp4")
+            {
                 continue;
             }
             let Ok(meta) = entry.metadata() else {
@@ -471,6 +473,27 @@ fn car_list_recordings(state: State<'_, AppState>) -> Result<Value, String> {
             ));
         }
     }
+    // When an MP4 sibling exists for an AVI, list only the MP4.
+    let mp4_stems: std::collections::HashSet<String> = items
+        .iter()
+        .filter(|(_, v)| {
+            v["name"]
+                .as_str()
+                .is_some_and(|n| n.to_ascii_lowercase().ends_with(".mp4"))
+        })
+        .map(|(_, v)| {
+            v["name"]
+                .as_str()
+                .unwrap_or_default()
+                .to_ascii_lowercase()
+                .trim_end_matches(".mp4")
+                .to_string()
+        })
+        .collect();
+    items.retain(|(_, v)| {
+        let n = v["name"].as_str().unwrap_or_default().to_ascii_lowercase();
+        !(n.ends_with(".avi") && mp4_stems.contains(n.trim_end_matches(".avi")))
+    });
     items.sort_by(|a, b| b.0.cmp(&a.0));
     Ok(Value::Array(items.into_iter().map(|(_, v)| v).collect()))
 }
@@ -483,14 +506,77 @@ fn car_read_recording_data(state: State<'_, AppState>, path: String) -> Result<V
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    if ext != "jpg" {
-        return Err("only photos can be previewed in the gallery".to_string());
-    }
+    let mime = match ext.as_str() {
+        "jpg" => "image/jpeg",
+        "mp4" => "video/mp4",
+        _ => return Err("only photos and MP4 videos can be previewed".to_string()),
+    };
     let bytes = std::fs::read(&file).map_err(|e| format!("read recording: {e}"))?;
     Ok(json!({
-        "dataUrl": format!("data:image/jpeg;base64,{}", base64_encode(&bytes)),
+        "dataUrl": format!("data:{mime};base64,{}", base64_encode(&bytes)),
         "bytes": bytes.len(),
     }))
+}
+
+/// Resolve a recording to its MP4: AVI inputs are transcoded once
+/// (cached as a sibling .mp4) via the Android MediaCodec transcoder;
+/// MP4 inputs pass through. Android-only conversion.
+async fn ensure_mp4_file(
+    app: &AppHandle,
+    state: &AppState,
+    file: &PathBuf,
+) -> Result<PathBuf, String> {
+    let ext = file
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if ext == "mp4" {
+        return Ok(file.clone());
+    }
+    if ext != "avi" {
+        return Err("only AVI/MP4 recordings can be shared as video".to_string());
+    }
+    let mp4 = file.with_extension("mp4");
+    if mp4.exists() {
+        return Ok(mp4);
+    }
+    state.note(
+        "car_convert_mp4",
+        &format!("avi={} mp4={}", file.display(), mp4.display()),
+    );
+    #[cfg(target_os = "android")]
+    {
+        android_net::android::call::<Value>(
+            app,
+            "convertAviToMp4",
+            json!({
+                "aviPath": file.display().to_string(),
+                "mp4Path": mp4.display().to_string(),
+            }),
+        )
+        .await
+        .map_err(|e| format!("MP4 conversion failed: {e}"))?;
+        if mp4.exists() {
+            return Ok(mp4);
+        }
+        Err("MP4 conversion produced no file".to_string())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        Err("MP4 conversion is Android-only.".to_string())
+    }
+}
+
+#[tauri::command]
+async fn car_ensure_mp4(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<Value, String> {
+    let file = recording_file(&state, &path)?;
+    let mp4 = ensure_mp4_file(&app, &state, &file).await?;
+    Ok(json!({ "path": mp4.display().to_string() }))
 }
 
 #[tauri::command]
@@ -501,26 +587,33 @@ async fn car_share_recording(
     kind: String,
 ) -> Result<Value, String> {
     let file = recording_file(&state, &path)?;
-    let mime = if kind == "photo" {
-        "image/jpeg"
-    } else {
-        "video/x-msvideo"
-    };
     state.note(
         "car_share_recording",
         &format!("path={} kind={kind}", file.display()),
     );
     #[cfg(target_os = "android")]
     {
+        // Videos are shared as MP4 (WhatsApp et al. reject AVI):
+        // transcode once (cached sibling .mp4), then share that.
+        let share_file = if kind == "photo" {
+            file.clone()
+        } else {
+            ensure_mp4_file(&app, &state, &file).await?
+        };
+        let mime = if kind == "photo" {
+            "image/jpeg"
+        } else {
+            "video/mp4"
+        };
         return match android_net::android::call::<Value>(
             &app,
             "shareFile",
-            json!({ "path": file.display().to_string(), "mime": mime }),
+            json!({ "path": share_file.display().to_string(), "mime": mime }),
         )
         .await
         {
             Ok(mut v) => {
-                v["path"] = json!(file.display().to_string());
+                v["path"] = json!(share_file.display().to_string());
                 Ok(v)
             }
             Err(e) => Err(format!("share failed: {e}")),
@@ -733,6 +826,7 @@ pub fn run() {
             car_list_recordings,
             car_read_recording_data,
             car_share_recording,
+            car_ensure_mp4,
             adb_status,
             adb_discover_pairing_port,
             adb_pair,

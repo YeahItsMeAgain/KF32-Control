@@ -57,6 +57,12 @@ class ShareFileArgs {
   var mime: String = ""
 }
 
+@InvokeArg
+class ConvertArgs {
+  var aviPath: String = ""
+  var mp4Path: String = ""
+}
+
 /**
  * Android network bridge for KF32 FPV.
  *
@@ -397,6 +403,28 @@ class NetPlugin(private val activity: Activity) : Plugin(activity) {
     o.put("wirelessDebuggingOn", AdbSelfClient.wirelessDebuggingOn(ctx))
     o.put("detail", "ready")
     invoke.resolve(o)
+  }
+
+  @Command
+  fun convertAviToMp4(invoke: Invoke) {
+    val args = try {
+      invoke.parseArgs(ConvertArgs::class.java)
+    } catch (e: Exception) {
+      invoke.reject("Invalid convert arguments: ${e.message}")
+      return
+    }
+    executor.execute {
+      try {
+        val bytes = Transcoder.convertAviToMp4(File(args.aviPath), File(args.mp4Path))
+        val o = JSObject()
+        o.put("ok", true)
+        o.put("bytes", bytes)
+        resolveOnUi(invoke, o)
+      } catch (e: Exception) {
+        Log.e("KF32Net", "MP4 conversion failed", e)
+        activity.runOnUiThread { invoke.reject("MP4 conversion failed: ${e.message}") }
+      }
+    }
   }
 
   @Command

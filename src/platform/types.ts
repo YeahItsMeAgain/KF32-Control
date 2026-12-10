@@ -127,6 +127,8 @@ export interface Platform {
   /** Data URL for a photo preview (photos only). */
   readRecordingData(path: string): Promise<string>;
   shareRecording(path: string, kind: "photo" | "video"): Promise<void>;
+  /** Resolve a recording to MP4 (converting AVI once, cached). Returns the MP4 path. */
+  ensureMp4(path: string): Promise<string>;
   diagnosticsText(): Promise<string>;
   logDiagnostic(event: string, message: string): Promise<void>;
 }

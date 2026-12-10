@@ -46,6 +46,7 @@ export default function App() {
   const [galleryItems, setGalleryItems] = useState<RecordingItem[]>([]);
   const [galleryThumbs, setGalleryThumbs] = useState<Record<string, string>>({});
   const [galleryView, setGalleryView] = useState<string | null>(null);
+  const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const [relayInfo, setRelayInfo] = useState("");
   const [adbStatus, setAdbStatus] = useState<AdbStatus | null>(null);
   const [pairPort, setPairPort] = useState<number | null>(null);
@@ -273,9 +274,25 @@ export default function App() {
 
   const shareItem = async (item: RecordingItem) => {
     try {
+      if (item.kind === "video") setSavedMsg("Converting to MP4 for sharing…");
       await platform.shareRecording(item.path, item.kind);
+      if (item.kind === "video") setSavedMsg("");
     } catch (e) {
       setSavedMsg(`Share failed: ${String(e)}`);
+    }
+  };
+
+  const openVideo = async (item: RecordingItem) => {
+    setGalleryView(item.path);
+    setVideoUrl(null);
+    try {
+      setSavedMsg("Preparing video (converting to MP4 if needed)…");
+      const mp4 = await platform.ensureMp4(item.path);
+      const url = await platform.readRecordingData(mp4);
+      setVideoUrl(url);
+      setSavedMsg("");
+    } catch (e) {
+      setSavedMsg(`Could not prepare video: ${String(e)}`);
     }
   };
 
@@ -461,11 +478,25 @@ export default function App() {
           <h2>Recordings</h2>
           {galleryView ? (
             <>
-              <button className="chip-btn" onClick={() => setGalleryView(null)}>
+              <button
+                className="chip-btn"
+                onClick={() => {
+                  setGalleryView(null);
+                  setVideoUrl(null);
+                }}
+              >
                 ← Back to gallery
               </button>
-              {galleryThumbs[galleryView] && (
-                <img className="gallery-full" src={galleryThumbs[galleryView]} alt="" />
+              {galleryItems.find((i) => i.path === galleryView)?.kind === "video" ? (
+                videoUrl ? (
+                  <video className="gallery-full" src={videoUrl} controls playsInline autoPlay />
+                ) : (
+                  <p className="gallery-empty">Preparing video… converting to MP4 if needed.</p>
+                )
+              ) : (
+                galleryThumbs[galleryView] && (
+                  <img className="gallery-full" src={galleryThumbs[galleryView]} alt="" />
+                )
               )}
             </>
           ) : (
@@ -496,8 +527,15 @@ export default function App() {
                           onClick={() => setGalleryView(item.path)}
                         />
                       ) : (
-                        <div className="gallery-thumb gallery-thumb-video">
-                          {item.kind === "video" ? "AVI" : "…"}
+                        <div
+                          className={`gallery-thumb gallery-thumb-video${
+                            item.kind === "video" ? " gallery-openable" : ""
+                          }`}
+                          onClick={
+                            item.kind === "video" ? () => void openVideo(item) : undefined
+                          }
+                        >
+                          {item.kind === "video" ? "VIDEO" : "…"}
                         </div>
                       )}
                       <div className="gallery-name">{item.name}</div>

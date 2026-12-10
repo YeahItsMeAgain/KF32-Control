@@ -201,6 +201,11 @@ export function createMockPlatform(): Platform {
     async shareRecording(path: string, kind: "photo" | "video"): Promise<void> {
       note(`shareRecording (simulated) ${kind} ${path}`);
     },
+    async ensureMp4(path: string): Promise<string> {
+      const mp4 = path.replace(/\.avi$/i, ".mp4");
+      note(`ensureMp4 (simulated) ${path} -> ${mp4}`);
+      return mp4;
+    },
     async diagnosticsText(): Promise<string> {
       return lines.join("\n");
     },
