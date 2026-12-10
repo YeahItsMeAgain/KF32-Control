@@ -1,0 +1,134 @@
+name: Check
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Workspace-local target dir (never an absolute path from a dev machine).
+  CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci
+
+jobs:
+  fast:
+    name: Fast gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      # dtolnay/rust-toolchain installs via rustup; targets adds the Android
+      # stdlib needed for the src-tauri cross-check below.
+      - name: Set up Rust stable (fmt/clippy + aarch64-linux-android)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: aarch64-linux-android
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            core
+            src-tauri
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      # Same script locally and in CI so the two gates cannot drift apart:
+      # rustfmt --check, clippy -D warnings (core), core cargo tests,
+      # tsc --noEmit and the frontend (vite) build.
+      - name: Run fast gate
+        run: ./scripts/check.sh
+
+      # Cross-check only (no linking, no APK build): compiling the Tauri
+      # shell for the Android target catches platform-gated code that host
+      # builds cannot see, while keeping this gate to a few minutes.
+      - name: Cross-check src-tauri for Android (aarch64-linux-android)
+        run: cargo check --manifest-path src-tauri/Cargo.toml --target aarch64-linux-android -p kf32fpv
+
+  android:
+    name: Android APK (manual)
+    # Manual only: needs the Android SDK/NDK. Builds a debug APK artifact;
+    # signed releases run via the Release workflow on tags.
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        run: |
+          sdkmanager --licenses < <(yes 2>/dev/null) >/dev/null
+          sdkmanager --install \
+            "platform-tools" \
+            "platforms;android-36" \
+            "build-tools;36.0.0" \
+            "ndk;28.2.13676358"
+
+      - name: Point Tauri at the SDK/NDK
+        run: |
+          echo "ANDROID_HOME=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
+          echo "NDK_HOME=$ANDROID_SDK_ROOT/ndk/28.2.13676358" >> "$GITHUB_ENV"
+
+      - name: Set up Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Build debug APK
+        run: npm run tauri android build -- --apk --target aarch64 --debug --ci
+
+      - name: Assert APK exists
+        run: |
+          set -euo pipefail
+          APK="src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk"
+          test -f "$APK"
+          echo "APK: $APK"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: kf32fpv-apk
+          path: src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
+          retention-days: 7

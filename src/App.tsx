@@ -1,0 +1,658 @@
+import { useEffect, useRef, useState } from "react";
+
+import { Joystick, type JoyVec } from "./components/Joystick";
+import {
+  platform,
+  type AdbStatus,
+  type CarStatus,
+  type DualWifiGuidance,
+  type RecordingItem,
+} from "./platform";
+
+const ZERO: JoyVec = { x: 0, y: 0 };
+
+function fmtBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function fmtTime(ms: number): string {
+  return ms > 0 ? new Date(ms).toLocaleString() : "";
+}
+
+export default function App() {
+  const [status, setStatus] = useState<CarStatus | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [ssid, setSsid] = useState(""); // blank = auto-find by WIFI-UFO- prefix
+  const [host, setHost] = useState("192.168.1.1");
+  const [leftJoy, setLeftJoy] = useState<JoyVec>(ZERO);
+  const [rightJoy, setRightJoy] = useState<JoyVec>(ZERO);
+  const [twinMode, setTwinMode] = useState(false);
+  const [speedScale, setSpeedScale] = useState(0.7);
+  // (No LED control: this module family has no LED wire command —
+  // the stock "light" tab toggles phone music. Verified by audit.)
+  const [flip, setFlip] = useState(false);
+  const [recording, setRecording] = useState(false);
+  const [recSecs, setRecSecs] = useState(0);
+  const [savedMsg, setSavedMsg] = useState("");
+  const [showDiag, setShowDiag] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const [diagText, setDiagText] = useState("");
+  const [guidance, setGuidance] = useState<DualWifiGuidance | null>(null);
+  const [relayUrl, setRelayUrl] = useState("");
+  const [showMenu, setShowMenu] = useState(false);
+  const [showGallery, setShowGallery] = useState(false);
+  const [galleryItems, setGalleryItems] = useState<RecordingItem[]>([]);
+  const [galleryThumbs, setGalleryThumbs] = useState<Record<string, string>>({});
+  const [galleryView, setGalleryView] = useState<string | null>(null);
+  const [relayInfo, setRelayInfo] = useState("");
+  const [adbStatus, setAdbStatus] = useState<AdbStatus | null>(null);
+  const [pairPort, setPairPort] = useState<number | null>(null);
+  const [pairCode, setPairCode] = useState("");
+  const [dualMsg, setDualMsg] = useState("");
+
+  const axesRef = useRef({ throttle: 0, steer: 0, buttons: 0 });
+  // (Gravity tilt driving, snake/left/right pulse buttons, and the
+  // STOP button were removed at the owner's request: useless on
+  // this car in practice. Releasing the sticks centres the axes,
+  // which stops the car; Disconnect leaves control mode.)
+  const connected = status?.connected ?? false;
+
+  // --- status / guidance on mount ---
+  useEffect(() => {
+    let alive = true;
+    platform
+      .getStatus()
+      .then((s) => alive && setStatus(s))
+      .catch(() => undefined);
+    platform
+      .dualWifiGuidance()
+      .then((g) => alive && setGuidance(g))
+      .catch(() => undefined);
+    platform
+      .scanForCar()
+      .then((r) => {
+        if (!alive || !r.found || !r.ssid) return;
+        setSsid(r.ssid);
+        setStatus((prev) =>
+          prev ? { ...prev, detail: `Found car Wi-Fi: ${r.ssid} (${r.level} dBm)` } : prev,
+        );
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  // --- derive drive axes from sticks (single source for the loop) ---
+  // Offset-binary wire semantics: the Speed slider is the reference
+  // "power" gain and scales ONLY the throttle axis (not steer).
+  // Twin mode: throttle = average of both sticks' vertical, steer =
+  // right stick horizontal (reference GAS-left / steering-right
+  // rockers); this mapping is bench-verified later.
+  useEffect(() => {
+    let throttle: number;
+    let steer: number;
+    if (twinMode) {
+      throttle = -(leftJoy.y + rightJoy.y) / 2;
+      steer = rightJoy.x;
+    } else {
+      throttle = -rightJoy.y;
+      steer = leftJoy.x;
+    }
+    axesRef.current = {
+      throttle: Math.max(-1, Math.min(1, throttle)) * speedScale,
+      steer: Math.max(-1, Math.min(1, steer)),
+      buttons: 0,
+    };
+  }, [leftJoy, rightJoy, twinMode, speedScale]);
+
+  // --- 50 ms drive loop (matches the reference app's stick timer) ---
+  useEffect(() => {
+    if (!connected) return;
+    const id = window.setInterval(() => {
+      void platform.setDrive(axesRef.current).catch(() => undefined);
+    }, 50);
+    return () => window.clearInterval(id);
+  }, [connected]);
+
+  // --- recording timer (runs only while `recording` mirrors the backend) ---
+  useEffect(() => {
+    if (!recording) return;
+    const id = window.setInterval(() => setRecSecs((s) => s + 1), 1000);
+    return () => {
+      window.clearInterval(id);
+      setRecSecs(0);
+    };
+  }, [recording]);
+
+  const refreshDiag = async () => {
+    try {
+      setDiagText(await platform.diagnosticsText());
+    } catch {
+      setDiagText("(diagnostics unavailable on this platform build)");
+    }
+    try {
+      setAdbStatus(await platform.adbStatus());
+    } catch {
+      /* adb status is Android-only; ignore on desktop/mock failures */
+    }
+  };
+
+  const toggleConnect = async () => {
+    setBusy(true);
+    try {
+      if (connected) {
+        if (recording) {
+          setRecording(false);
+          try {
+            const r = await platform.stopRecording();
+            const name = r.path.split(/[\\/]/).pop() ?? r.path;
+            setSavedMsg(
+              `Saved ${name} (${r.frames ?? "?"} frames, ${r.bytes ?? "?"} bytes)`,
+            );
+          } catch {
+            /* backend already stopped recording (e.g. relay down) */
+          }
+        }
+        await platform.disconnectCar();
+        setRelayUrl("");
+        setStatus(await platform.getStatus());
+      } else {
+        const trimmed = ssid.trim();
+        const s = await platform.connectCar(
+          trimmed
+            ? { ssid: trimmed, host }
+            : { ssid: "", host, usePrefix: true, prefix: "WIFI-UFO-" },
+        );
+        setStatus(s);
+        if (s.connected && s.relayUrl) {
+          setRelayUrl(s.relayUrl);
+        } else if (s.connected && s.androidPlugin) {
+          try {
+            setRelayUrl(await platform.startRelay(host));
+          } catch {
+            /* relay optional; placeholder stays */
+          }
+        }
+      }
+      await refreshDiag();
+    } catch (e) {
+      setStatus((prev) =>
+        prev ? { ...prev, detail: `Error: ${String(e)}` } : prev,
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const toggleRecording = async () => {
+    if (recording) {
+      try {
+        const r = await platform.stopRecording();
+        setRecording(false);
+        const name = r.path.split(/[\\/]/).pop() ?? r.path;
+        setSavedMsg(`Saved ${name} (${r.frames ?? "?"} frames, ${r.bytes ?? "?"} bytes)`);
+      } catch (e) {
+        setRecording(false);
+        setSavedMsg(`Stop recording failed: ${String(e)}`);
+      }
+    } else {
+      try {
+        const r = await platform.startRecording();
+        setRecording(true);
+        setRecSecs(0);
+        const name = r.path.split(/[\\/]/).pop() ?? r.path;
+        setSavedMsg(`Recording ${name}…`);
+      } catch (e) {
+        setRecording(false);
+        setSavedMsg(`Start recording failed: ${String(e)}`);
+      }
+    }
+  };
+
+  const takePhoto = async () => {
+    try {
+      const r = await platform.takePhoto();
+      const name = r.path.split(/[\\/]/).pop() ?? r.path;
+      setSavedMsg(`Saved photo ${name} (${r.bytes ?? "?"} bytes)`);
+    } catch (e) {
+      setSavedMsg(`Photo failed: ${String(e)}`);
+    }
+  };
+
+  // Relay diagnostics (transport / frame count / last error /
+  // first RTP header) refreshed while connected, so video problems
+  // are visible in-app without adb.
+  useEffect(() => {
+    if (!connected) {
+      setRelayInfo("");
+      return;
+    }
+    let alive = true;
+    const poll = () => {
+      platform
+        .getStatus()
+        .then((s) => {
+          if (alive && s.relayInfo) setRelayInfo(s.relayInfo);
+        })
+        .catch(() => undefined);
+    };
+    poll();
+    const id = window.setInterval(poll, 2000);
+    return () => {
+      alive = false;
+      window.clearInterval(id);
+    };
+  }, [connected]);
+
+  // --- recordings gallery ---
+  const refreshGallery = async () => {
+    try {
+      const items = await platform.listRecordings();
+      setGalleryItems(items);
+      const thumbs: Record<string, string> = {};
+      for (const item of items) {
+        if (item.kind !== "photo") continue;
+        try {
+          thumbs[item.path] = await platform.readRecordingData(item.path);
+        } catch {
+          // Thumbnail fetch failed; the item still lists by name.
+        }
+      }
+      setGalleryThumbs(thumbs);
+    } catch (e) {
+      setSavedMsg(`Gallery failed: ${String(e)}`);
+    }
+  };
+
+  useEffect(() => {
+    if (showGallery) void refreshGallery();
+  }, [showGallery]);
+
+  const shareItem = async (item: RecordingItem) => {
+    try {
+      await platform.shareRecording(item.path, item.kind);
+    } catch (e) {
+      setSavedMsg(`Share failed: ${String(e)}`);
+    }
+  };
+
+  // Car-button events from the module ('M' photo / 'X' record
+  // replies): act like stock, which self-clicks its photo/record
+  // buttons on these (acks are handled in Rust on the same socket).
+  useEffect(() => {
+    let unsub: (() => void) | undefined;
+    let cancelled = false;
+    platform
+      .onCarReplyEvent((kind) => {
+        if (kind === "photo") void takePhoto();
+        else void toggleRecording();
+      })
+      .then((u) => {
+        if (cancelled) u();
+        else unsub = u;
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+      unsub?.();
+    };
+  }, []);
+
+  const fmtRec = `${String(Math.floor(recSecs / 60)).padStart(2, "0")}:${String(recSecs % 60).padStart(2, "0")}`;
+
+  return (
+    <div className="app">
+      <header className="topbar">
+        <div className="brand">
+          <img className="brand-logo" src="/logo.png" alt="" />
+          <span className="brand-mark">KF32</span>
+          <span className="brand-sub">FPV</span>
+        </div>
+        <div className={`status-pill ${connected ? "on" : "off"}`}>
+          {connected ? "● CONNECTED" : "○ NOT CONNECTED"}
+          {status?.moduleId != null && connected ? ` · module ${status.moduleId}` : ""}
+        </div>
+        <div className="top-actions">
+          <button
+            className="chip-btn"
+            onClick={() => {
+              setShowSettings((v) => !v);
+              setShowDiag(false);
+              setShowGallery(false);
+            }}
+          >
+            Settings
+          </button>
+          <button
+            className="chip-btn"
+            onClick={() => {
+              setShowGallery((v) => !v);
+              setShowSettings(false);
+              setShowDiag(false);
+            }}
+          >
+            Gallery
+          </button>
+          <button
+            className="chip-btn"
+            onClick={() => {
+              setShowDiag((v) => !v);
+              setShowSettings(false);
+              setShowGallery(false);
+              void refreshDiag();
+            }}
+          >
+            Diagnostics
+          </button>
+        </div>
+      </header>
+
+      {status?.detail && <div className="detail-line">{status.detail}</div>}
+      {savedMsg && <div className="detail-line">{savedMsg}</div>}
+      {relayInfo && <div className="detail-line">{relayInfo}</div>}
+
+      {!showDiag && !showSettings && !showGallery ? (
+      <main className="stage">
+        <section className="video-box">
+          {relayUrl ? (
+            <img
+              className={`video-img ${flip ? "flipped" : ""}`}
+              src={relayUrl}
+              alt="Car camera feed"
+            />
+          ) : (
+            <div className={`video-placeholder ${flip ? "flipped" : ""}`}>
+              <img
+                className="vp-watermark"
+                src="/climb.png"
+                alt=""
+                aria-hidden="true"
+              />
+              <div className="vp-title">NO SIGNAL</div>
+              <div className="vp-sub">
+                {connected
+                  ? "Camera relay not wired yet — see docs/ANDROID_PLATFORM.md"
+                  : "Connect to the car to see its camera"}
+              </div>
+            </div>
+          )}
+          {connected && <div className="vp-crosshair" aria-hidden="true" />}
+          {recording && <div className="rec-badge">● REC {fmtRec}</div>}
+          <div className="vp-meta">
+            480p MJPEG · {host}:7070 · module {status?.moduleId ?? "?"}
+          </div>
+        </section>
+
+        <section className="controls">
+          <Joystick
+            label={twinMode ? "LEFT WHEEL" : "STEER"}
+            value={leftJoy}
+            onChange={setLeftJoy}
+          />
+          <div className="control-mid">
+            {showMenu && (
+            <div className="dock-menu">
+            <button
+              className={`big-btn connect ${connected ? "connected" : ""}`}
+              disabled={busy}
+              onClick={() => void toggleConnect()}
+            >
+              {busy ? "…" : connected ? "Disconnect" : ssid.trim() ? "Connect to car" : "Find & connect car"}
+            </button>
+            <label className="speed">
+              <span>Speed {Math.round(speedScale * 100)}%</span>
+              <input
+                type="range"
+                min={20}
+                max={100}
+                value={Math.round(speedScale * 100)}
+                onChange={(e) => setSpeedScale(Number(e.target.value) / 100)}
+              />
+            </label>
+            <div className="toggle-row">
+              <button
+                className={`tgl ${twinMode ? "on" : ""}`}
+                onClick={() => setTwinMode((v) => !v)}
+              >
+                {twinMode ? "Twin sticks" : "Car sticks"}
+              </button>
+            </div>
+            <div className="toggle-row">
+              <button className={`tgl ${flip ? "on" : ""}`} onClick={() => setFlip((v) => !v)}>
+                Flip video
+              </button>
+              <button
+                className={`tgl ${recording ? "on red" : ""}`}
+                onClick={() => void toggleRecording()}
+              >
+                ● Rec
+              </button>
+              <button className="tgl" onClick={() => void takePhoto()}>
+                Photo
+              </button>
+            </div>
+            </div>
+            )}
+            <div className="dock-bar">
+              <button
+                className={`tgl dock-menu-btn ${showMenu ? "on" : ""}`}
+                aria-expanded={showMenu}
+                onClick={() => setShowMenu((v) => !v)}
+              >
+                {showMenu ? "Close" : "Menu"}
+              </button>
+            </div>
+          </div>
+          <Joystick
+            label={twinMode ? "RIGHT WHEEL" : "THROTTLE"}
+            value={rightJoy}
+            onChange={setRightJoy}
+            accent="#B48A4C"
+          />
+        </section>
+      </main>
+      ) : null}
+
+      {showGallery && (
+        <section className="panel panel-page">
+          <h2>Recordings</h2>
+          {galleryView ? (
+            <>
+              <button className="chip-btn" onClick={() => setGalleryView(null)}>
+                ← Back to gallery
+              </button>
+              {galleryThumbs[galleryView] && (
+                <img className="gallery-full" src={galleryThumbs[galleryView]} alt="" />
+              )}
+            </>
+          ) : (
+            <>
+              <div className="gallery-bar">
+                <button className="chip-btn" onClick={() => void refreshGallery()}>
+                  Refresh
+                </button>
+                <span className="gallery-count">
+                  {galleryItems.length} item{galleryItems.length === 1 ? "" : "s"}
+                </span>
+              </div>
+              {galleryItems.length === 0 ? (
+                <p className="gallery-empty">
+                  No recordings yet. Take a photo or start recording from the driving screen —
+                  photos land in Pictures, videos in Movies
+                  (Android/data/io.github.yeahitsmeagain.kf32fpv/files/).
+                </p>
+              ) : (
+                <div className="gallery-grid">
+                  {galleryItems.map((item) => (
+                    <div className="gallery-item" key={item.path}>
+                      {item.kind === "photo" && galleryThumbs[item.path] ? (
+                        <img
+                          className="gallery-thumb"
+                          src={galleryThumbs[item.path]}
+                          alt=""
+                          onClick={() => setGalleryView(item.path)}
+                        />
+                      ) : (
+                        <div className="gallery-thumb gallery-thumb-video">
+                          {item.kind === "video" ? "AVI" : "…"}
+                        </div>
+                      )}
+                      <div className="gallery-name">{item.name}</div>
+                      <div className="gallery-meta">
+                        {fmtBytes(item.bytes)} · {fmtTime(item.modifiedMs)}
+                      </div>
+                      <button className="tgl" onClick={() => void shareItem(item)}>
+                        Share
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+        </section>
+      )}
+
+      {showSettings && (
+        <section className="panel panel-page">
+          <h2>Car settings</h2>
+          <label>
+            Hotspot SSID (blank = auto-find WIFI-UFO-*)
+            <input
+              value={ssid}
+              onChange={(e) => setSsid(e.target.value)}
+              placeholder="Auto — WIFI-UFO-…"
+            />
+          </label>
+          <label>
+            Car IP
+            <input value={host} onChange={(e) => setHost(e.target.value)} inputMode="url" />
+          </label>
+          <label>
+            Video relay URL (optional, MJPEG stream for the preview)
+            <input
+              value={relayUrl}
+              onChange={(e) => setRelayUrl(e.target.value)}
+              placeholder="http://127.0.0.1:8070/stream"
+            />
+          </label>
+          <p className="hint">
+            Leave SSID blank and Connect auto-finds any <code>WIFI-UFO-*</code>{" "}
+            hotspot (system picker). Car IP <code>192.168.1.1</code>.
+          </p>
+        </section>
+      )}
+
+      {showDiag && (
+        <section className="panel panel-page">
+          <h2>Diagnostics &amp; dual Wi-Fi</h2>
+          {guidance && (
+            <>
+              <p className="hint">{guidance.detail}</p>
+              <div className="cmd-row">
+                <code>{guidance.command}</code>
+                <button
+                  className="chip-btn"
+                  onClick={() =>
+                    void navigator.clipboard?.writeText(guidance.command).catch(() => undefined)
+                  }
+                >
+                  Copy
+                </button>
+              </div>
+            </>
+          )}
+          <div className="dual-box">
+            <strong>Dual Wi-Fi self-setup (Android)</strong>
+            <div className="hint">
+              Paired keys: {adbStatus ? (adbStatus.pairedKeys ? "yes" : "no") : "…"} ·
+              Secure-settings grant:{" "}
+              {adbStatus ? (adbStatus.secureSettingsGranted ? "granted" : "missing") : "…"} ·
+              Wireless debugging:{" "}
+              {adbStatus ? (adbStatus.wirelessDebuggingOn ? "on" : "off") : "…"}
+            </div>
+            <div className="cmd-row">
+              <button
+                className="chip-btn"
+                onClick={async () => {
+                  const d = await platform.discoverPairingPort();
+                  setPairPort(d.port > 0 ? d.port : null);
+                  setDualMsg(d.detail);
+                }}
+              >
+                1. Find pairing port{pairPort ? ` (${pairPort})` : ""}
+              </button>
+              <button
+                className="chip-btn"
+                onClick={() => void platform.openWirelessDebuggingSettings()}
+              >
+                Developer options
+              </button>
+            </div>
+            <p className="hint">
+              Open Developer options → Wireless debugging → “Pair device with
+              pairing code” and keep that dialog open, then enter its 6-digit
+              code here:
+            </p>
+            <div className="cmd-row">
+              <input
+                className="code-input"
+                inputMode="numeric"
+                maxLength={6}
+                placeholder="123456"
+                value={pairCode}
+                onChange={(e) => setPairCode(e.target.value.replace(/\D/g, ""))}
+              />
+              <button
+                className="chip-btn"
+                disabled={!pairPort || pairCode.length !== 6}
+                onClick={async () => {
+                  if (!pairPort) return;
+                  const r = await platform.pairAdb(pairPort, pairCode);
+                  setDualMsg(r.detail);
+                  await refreshDiag();
+                }}
+              >
+                2. Pair &amp; grant
+              </button>
+              <button
+                className="chip-btn"
+                onClick={async () => {
+                  const r = await platform.enableDualWifi();
+                  setDualMsg(
+                    `${r.detail}${r.overlayApplied ? " ✓ dual Wi-Fi overlay is ON." : ""}`,
+                  );
+                  await refreshDiag();
+                }}
+              >
+                3. Enable dual Wi-Fi now
+              </button>
+            </div>
+            {dualMsg && <p className="hint">{dualMsg}</p>}
+          </div>
+          <div className="cmd-row">
+            <button className="chip-btn" onClick={() => void refreshDiag()}>
+              Refresh log
+            </button>
+            <button
+              className="chip-btn"
+              onClick={() =>
+                void navigator.clipboard?.writeText(diagText).catch(() => undefined)
+              }
+            >
+              Copy log
+            </button>
+          </div>
+          <pre className="diag-log">{diagText || "(empty)"}</pre>
+        </section>
+      )}
+
+      <footer className="footer">
+        KF32 FPV v0.6.0 · open-source driving app · see docs/PROTOCOL.md
+      </footer>
+    </div>
+  );
+}

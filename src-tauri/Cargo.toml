@@ -1,0 +1,33 @@
+[package]
+name = "kf32fpv"
+version = "0.6.0"
+description = "KF32 FPV — Tauri driving app for the KF32 MAX mini RC car"
+authors = ["KF32 FPV contributors"]
+edition = "2021"
+
+[lib]
+# The `_lib` suffix keeps the lib name unique vs the bin (Windows issue,
+# same as PocketLibrary).
+name = "kf32fpv_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+kf32_core = { path = "../core" }
+
+# Read the optimization guideline for more details:
+# https://tauri.app/concept/size/#cargo-configuration
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "unwind"
+strip = true
+
+[profile.dev]
+debug = "line-tables-only"

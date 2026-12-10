@@ -1,0 +1,109 @@
+name: Release
+
+# CD: on a version tag (v*.*.* matching package.json), build the signed
+# release APK with scripts/release.sh and publish a GitHub Release.
+# Required repository secrets (see docs/BUILD.md):
+#   KF32FPV_KEYSTORE_B64   base64 of the release keystore
+#   KF32FPV_KEYSTORE_PASS  keystore/key password
+#   KF32FPV_KEY_ALIAS      key alias inside the keystore
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Signed APK + GitHub Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        run: |
+          sdkmanager --licenses < <(yes 2>/dev/null) >/dev/null
+          sdkmanager --install \
+            "platform-tools" \
+            "platforms;android-36" \
+            "build-tools;36.0.0" \
+            "ndk;28.2.13676358"
+
+      - name: Point Tauri at the SDK/NDK
+        run: |
+          echo "ANDROID_HOME=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
+          echo "NDK_HOME=$ANDROID_SDK_ROOT/ndk/28.2.13676358" >> "$GITHUB_ENV"
+
+      - name: Set up Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Verify tag matches package version
+        run: |
+          PKG="$(node -p "require('./package.json').version")"
+          test "v$PKG" = "${{ github.ref_name }}" || {
+            echo "::error::tag ${{ github.ref_name }} != package version v$PKG"
+            exit 1
+          }
+
+      - name: Stage release keystore from secrets
+        env:
+          KF32FPV_KEYSTORE_B64: ${{ secrets.KF32FPV_KEYSTORE_B64 }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${KF32FPV_KEYSTORE_B64:-}" ]]; then
+            echo "::error::KF32FPV_KEYSTORE_B64 secret is not set — see docs/BUILD.md (CI/CD)"
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/kf32-keys"
+          printf '%s' "$KF32FPV_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/kf32-keys/kf32fpv-release.jks"
+
+      # scripts/release.sh runs the check gate, builds the signed release
+      # APK with the env-driven Gradle signing config, and stages
+      # dist-release/KF32FPV-<version>.apk + SHA256SUMS.txt.
+      - name: Build signed release
+        run: ./scripts/release.sh
+        env:
+          KF32FPV_KEYSTORE: ${{ runner.temp }}/kf32-keys/kf32fpv-release.jks
+          KF32FPV_KEYSTORE_PASS: ${{ secrets.KF32FPV_KEYSTORE_PASS }}
+          KF32FPV_KEY_ALIAS: ${{ secrets.KF32FPV_KEY_ALIAS }}
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist-release/KF32FPV-*.apk
+            dist-release/SHA256SUMS.txt
+          generate_release_notes: true

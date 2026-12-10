@@ -1,0 +1,16 @@
+[package]
+name = "kf32_core"
+version = "0.1.0"
+description = "Headless protocol + diagnostics core for KF32 FPV"
+edition = "2021"
+
+[lib]
+name = "kf32_core"
+path = "src/lib.rs"
+
+# Deliberately dependency-free: protocol encoding and the rolling log are
+# pure std so `cargo test` is fast and runs anywhere (host CI, Termux).
+[dependencies]
+
+[profile.dev]
+debug = "line-tables-only"

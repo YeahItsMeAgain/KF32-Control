@@ -1,0 +1,678 @@
+:root {
+  color-scheme: dark;
+  --bg: #141518;
+  --panel: #202228;
+  --line: #34383F;
+  --text: #E8EAED;
+  --muted: #9AA1AB;
+  --accent: #B5C0CE;
+  --throttle: #B48A4C;
+  --pink: var(--throttle);
+  --good: #5FA88F;
+  --bad: #C57765;
+  --warning: #CDB078;
+  --joy: clamp(88px, 30vmin, 132px);
+}
+
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  overscroll-behavior: none;
+  overflow: hidden;
+}
+
+.app {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  height: 100dvh;
+  max-width: 1100px;
+  margin: 0 auto;
+  padding-top: calc(8px + env(safe-area-inset-top));
+  padding-bottom: calc(6px + env(safe-area-inset-bottom));
+  padding-left: calc(12px + env(safe-area-inset-left));
+  padding-right: calc(12px + env(safe-area-inset-right));
+  overflow: hidden;
+  user-select: none;
+}
+
+.app input,
+.app pre {
+  user-select: text;
+}
+
+.topbar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 34px;
+}
+
+.brand {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+.brand-logo {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  flex: 0 0 auto;
+}
+.brand-mark {
+  font-weight: 800;
+  font-size: 20px;
+  letter-spacing: 1px;
+  color: var(--accent);
+}
+.brand-sub {
+  font-weight: 700;
+  color: var(--muted);
+  margin-left: 6px;
+}
+
+.status-pill {
+  flex: 0 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 5px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+}
+.status-pill.on {
+  color: var(--good);
+  border-color: var(--good);
+}
+.status-pill.off {
+  color: var(--muted);
+}
+
+.top-actions {
+  flex: 0 0 auto;
+  margin-left: auto;
+  display: flex;
+  gap: 8px;
+}
+
+.chip-btn {
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 7px 11px;
+  font-size: 13px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.chip-btn:active {
+  transform: scale(0.97);
+}
+.chip-btn:disabled {
+  opacity: 0.45;
+}
+
+/* Wrap to at most 2 lines instead of ellipsizing mid-sentence.
+   flex: 0 0 auto bounds this row while .stage (flex: 1 1 auto,
+   min-height: 0) absorbs the extra height, so wrapping can never
+   push the stage off-screen at 800x360 / 640x320. */
+.detail-line {
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.35;
+  margin: 4px 2px 0;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: break-word;
+}
+
+.stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  margin-top: 6px;
+}
+
+/* FPV layout: video fills the stage; sticks/buttons overlay its bottom
+   corners so short landscape screens never squeeze the picture away. */
+.video-box {
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  overflow: hidden;
+  background: radial-gradient(120% 120% at 30% 20%, #202228 0%, #0D0E10 70%);
+}
+
+.video-img {
+  width: 100%;
+  height: 100%;
+  /* Show the entire 640x352 frame (letterboxed) instead of
+     cover-cropping it to the stage shape. */
+  object-fit: contain;
+  display: block;
+  background: #000;
+}
+.flipped {
+  /* Stock turn-180 is a 180-degree rotation, not a mirror. */
+  transform: rotate(180deg);
+}
+
+/* Placeholder text sits at the top-center of the video area, below the
+   top bar: the bottom dock (speed label) overlaps the lower
+   part of the stage, so nothing important may render center/bottom here.
+   Top padding clears the vp-meta row at top-left. */
+.video-placeholder {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  text-align: center;
+  padding: 44px 12px 12px;
+}
+/* Side-climb concept art (public/climb.png), centered horizontally
+   behind the NO SIGNAL title block (top-center clear area; the stage
+   centre sits behind the center dock). Decorative only: text above
+   it stays readable via z-index below. */
+.vp-watermark {
+  position: absolute;
+  left: 50%;
+  top: 70px;
+  width: 160px;
+  height: 160px;
+  transform: translate(-50%, -50%);
+  object-fit: contain;
+  opacity: 0.15;
+  pointer-events: none;
+}
+.vp-title {
+  position: relative;
+  z-index: 1;
+  font-size: clamp(18px, 5vmin, 26px);
+  font-weight: 800;
+  letter-spacing: 4px;
+  color: var(--muted);
+}
+.vp-sub {
+  position: relative;
+  z-index: 1;
+  color: var(--muted);
+  font-size: 12px;
+}
+.vp-crosshair {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 48px;
+  height: 48px;
+  transform: translate(-50%, -50%);
+  border: 2px solid var(--text);
+  border-radius: 50%;
+  /* Rendered only while connected (see App.tsx); subtle aim ring. */
+  opacity: 0.35;
+  pointer-events: none;
+}
+.rec-badge {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  color: #141518;
+  background: rgba(197, 119, 101, 0.92);
+  font-size: 12px;
+  font-weight: 700;
+  padding: 4px 9px;
+  border-radius: 6px;
+}
+.vp-meta {
+  position: absolute;
+  left: 12px;
+  top: 10px;
+  font-size: 11px;
+  color: var(--muted);
+  background: rgba(5, 8, 16, 0.55);
+  padding: 3px 8px;
+  border-radius: 6px;
+  white-space: nowrap;
+}
+
+.controls {
+  position: absolute;
+  left: calc(6px + env(safe-area-inset-left));
+  right: calc(6px + env(safe-area-inset-right));
+  bottom: calc(6px + env(safe-area-inset-bottom));
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+  pointer-events: none;
+  z-index: 5;
+}
+.joy-wrap,
+.control-mid {
+  pointer-events: auto;
+}
+
+.joy-wrap {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  touch-action: none;
+}
+.joy-base {
+  width: var(--joy);
+  height: var(--joy);
+  border-radius: 50%;
+  border: 2px solid var(--line);
+  background: radial-gradient(circle at 35% 30%, rgba(28, 42, 71, 0.88), rgba(13, 21, 38, 0.88) 75%);
+  position: relative;
+  touch-action: none;
+}
+.joy-cross-h,
+.joy-cross-v {
+  position: absolute;
+  background: rgba(143, 163, 199, 0.25);
+}
+.joy-cross-h {
+  left: 10%;
+  right: 10%;
+  top: 50%;
+  height: 1px;
+}
+.joy-cross-v {
+  top: 10%;
+  bottom: 10%;
+  left: 50%;
+  width: 1px;
+}
+.joy-knob {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 44%;
+  height: 44%;
+  border-radius: 50%;
+  border: 3px solid var(--accent);
+  background: radial-gradient(circle at 35% 30%, #3A3E46, #141518 78%);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5);
+  pointer-events: none;
+}
+.joy-label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 1px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.control-mid {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 320px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 7px;
+}
+/* Slim bottom-center bar that stays over the FPV view: just the
+   menu toggle. Everything else lives in the collapsible dock-menu
+   above it so the picture stays unobstructed while driving. */
+.dock-bar {
+  display: flex;
+  gap: 7px;
+}
+.dock-menu-btn {
+  flex: 1 1 auto;
+  background: rgba(20, 21, 24, 0.72);
+}
+.dock-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  background: rgba(13, 14, 17, 0.88);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 8px;
+  max-height: 62vh;
+  overflow-y: auto;
+}
+
+.big-btn {
+  border-radius: 12px;
+  border: 1px solid var(--accent);
+  background: rgba(34, 211, 238, 0.12);
+  color: var(--text);
+  font-size: 16px;
+  font-weight: 800;
+  padding: 12px 10px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.big-btn.connected {
+  border-color: var(--good);
+  background: rgba(52, 211, 153, 0.14);
+}
+.big-btn:active {
+  transform: scale(0.98);
+}
+.big-btn:disabled {
+  opacity: 0.5;
+}
+
+.speed {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--muted);
+}
+.speed input {
+  width: 100%;
+  accent-color: var(--accent);
+}
+
+.toggle-row {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+}
+.tgl {
+  flex: 1 1 0;
+  min-width: 0;
+  background: var(--panel);
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 8px 4px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tgl.on {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.tgl.on.red {
+  color: #141518;
+  background: rgba(197, 119, 101, 0.88);
+  border-color: #C57765;
+}
+
+/* Panels replace the stage as full pages (no overlay, no z-index games):
+   the driving stage is unmounted while a panel is open. */
+.panel-page {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  margin-top: 6px;
+}
+.panel {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.55);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.panel h2 {
+  margin: 0;
+  font-size: 16px;
+}
+.panel label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--muted);
+}
+.panel input {
+  background: #101114;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--text);
+  padding: 9px 10px;
+  font-size: 15px;
+  min-width: 0;
+}
+.hint {
+  color: var(--muted);
+  font-size: 12px;
+  margin: 0;
+}
+.cmd-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.cmd-row code {
+  background: #101114;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 11px;
+  overflow-x: auto;
+  flex: 1;
+  min-width: 180px;
+}
+.dual-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+.code-input {
+  width: 110px;
+  background: #101114;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--text);
+  padding: 8px 10px;
+  font-size: 16px;
+  letter-spacing: 3px;
+}
+.diag-log {
+  background: #0D0E10;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px;
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  margin: 0;
+  min-height: 70px;
+}
+
+.footer {
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: 11px;
+  text-align: center;
+  padding: 5px 0 1px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 640px) {
+  :root {
+    --joy: clamp(64px, 22vmin, 88px);
+  }
+  .brand-sub {
+    display: none;
+  }
+  .chip-btn {
+    padding: 6px 8px;
+    font-size: 12px;
+  }
+  .status-pill {
+    font-size: 10px;
+    padding: 4px 7px;
+  }
+  .big-btn {
+    font-size: 14px;
+    padding: 11px 8px;
+  }
+}
+
+@media (max-height: 520px) {
+  :root {
+    --joy: clamp(76px, 26vmin, 104px);
+  }
+  .footer {
+    display: none;
+  }
+  .control-mid {
+    gap: 5px;
+    padding: 6px;
+  }
+  .big-btn {
+    padding: 9px 8px;
+    font-size: 14px;
+  }
+  .tgl {
+    padding: 6px 2px;
+    /* Short landscape: control-mid caps at 320px, so each of the 4
+       toggles in row 2 is ~70px wide; 11px keeps "Flip video" and
+       "LED n/a" from ellipsizing. */
+    font-size: 11px;
+  }
+}
+
+/* Narrow portrait (e.g. 360x640): the side-by-side dock would squeeze
+   control-mid to ~145px. Smaller sticks + wrapping toggle rows keep
+   every dock button reachable and its label untruncated; the tall
+   stage absorbs the extra toggle row. Landscape is untouched. */
+@media (max-width: 480px) and (orientation: portrait) {
+  :root {
+    --joy: clamp(60px, 19vmin, 80px);
+  }
+  .control-mid {
+    gap: 5px;
+    padding: 6px;
+  }
+  .toggle-row {
+    flex-wrap: wrap;
+  }
+  .toggle-row .tgl {
+    flex: 1 1 40%;
+    padding: 6px 2px;
+    font-size: 11px;
+  }
+}
+
+/* Very narrow portrait: drop the text mark (logo remains) so the
+   status pill keeps its full label instead of ellipsizing. */
+@media (max-width: 400px) and (orientation: portrait) {
+  .brand-mark {
+    display: none;
+  }
+  .chip-btn {
+    padding: 6px 6px;
+    font-size: 11px;
+  }
+}
+
+/* Recordings gallery panel. */
+.gallery-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 6px 0 12px;
+}
+.gallery-count {
+  color: var(--muted);
+  font-size: 13px;
+}
+.gallery-empty {
+  color: var(--muted);
+  line-height: 1.5;
+}
+.gallery-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 12px;
+}
+.gallery-item {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.gallery-thumb {
+  width: 100%;
+  aspect-ratio: 640 / 352;
+  object-fit: cover;
+  border-radius: 8px;
+  background: #000;
+  cursor: pointer;
+}
+.gallery-thumb-video {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  font-weight: 800;
+  letter-spacing: 2px;
+  cursor: default;
+}
+.gallery-name {
+  font-size: 12px;
+  font-weight: 700;
+  word-break: break-all;
+}
+.gallery-meta {
+  font-size: 11px;
+  color: var(--muted);
+}
+.gallery-full {
+  width: 100%;
+  border-radius: 12px;
+  margin-top: 10px;
+}
