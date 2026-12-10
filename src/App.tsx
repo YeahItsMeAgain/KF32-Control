@@ -54,6 +54,7 @@ export default function App() {
   const [galleryThumbs, setGalleryThumbs] = useState<Record<string, string>>({});
   const [galleryView, setGalleryView] = useState<string | null>(null);
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
+  const videoObjectRef = useRef<string | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const playerWrapRef = useRef<HTMLDivElement | null>(null);
   const [playing, setPlaying] = useState(false);
@@ -303,7 +304,21 @@ export default function App() {
     try {
       setSavedMsg("Preparing video (converting to MP4 if needed)…");
       const url = await platform.ensureMp4(item.path);
-      setVideoUrl(url);
+      if (url.startsWith("http")) {
+        // Play via an object URL: WebView's media URL safety check
+        // rejects direct http://127.0.0.1 <video> loads, while a
+        // same-origin blob (fetched with our CORS/PNA-approved
+        // localhost server) plays reliably.
+        const resp = await fetch(url);
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const blob = await resp.blob();
+        if (videoObjectRef.current) URL.revokeObjectURL(videoObjectRef.current);
+        const objectUrl = URL.createObjectURL(blob);
+        videoObjectRef.current = objectUrl;
+        setVideoUrl(objectUrl);
+      } else {
+        setVideoUrl(url);
+      }
       setSavedMsg("");
     } catch (e) {
       setSavedMsg(`Could not prepare video: ${String(e)}`);
@@ -520,6 +535,10 @@ export default function App() {
                 onClick={() => {
                   setGalleryView(null);
                   setVideoUrl(null);
+                  if (videoObjectRef.current) {
+                    URL.revokeObjectURL(videoObjectRef.current);
+                    videoObjectRef.current = null;
+                  }
                 }}
               >
                 ← Back to gallery
@@ -531,7 +550,6 @@ export default function App() {
                       <video
                         ref={videoRef}
                         src={videoUrl}
-                        crossOrigin="anonymous"
                         playsInline
                         autoPlay
                         onClick={togglePlay}
