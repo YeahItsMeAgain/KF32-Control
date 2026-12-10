@@ -55,6 +55,7 @@ export default function App() {
   const [galleryView, setGalleryView] = useState<string | null>(null);
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const videoObjectRef = useRef<string | null>(null);
+  const [deleteArmed, setDeleteArmed] = useState<string | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const playerWrapRef = useRef<HTMLDivElement | null>(null);
   const [playing, setPlaying] = useState(false);
@@ -276,6 +277,15 @@ export default function App() {
           // Thumbnail fetch failed; the item still lists by name.
         }
       }
+      for (const item of items) {
+        if (item.kind !== "video") continue;
+        try {
+          const thumbPath = await platform.videoThumbnail(item.path);
+          thumbs[item.path] = await platform.readRecordingData(thumbPath);
+        } catch {
+          // Thumbnail extraction failed; tile falls back to VIDEO label.
+        }
+      }
       setGalleryThumbs(thumbs);
     } catch (e) {
       setSavedMsg(`Gallery failed: ${String(e)}`);
@@ -293,6 +303,29 @@ export default function App() {
       if (item.kind === "video") setSavedMsg("");
     } catch (e) {
       setSavedMsg(`Share failed: ${String(e)}`);
+    }
+  };
+
+  const deleteItem = async (item: RecordingItem) => {
+    if (deleteArmed !== item.path) {
+      setDeleteArmed(item.path);
+      window.setTimeout(
+        () => setDeleteArmed((cur) => (cur === item.path ? null : cur)),
+        3000,
+      );
+      return;
+    }
+    try {
+      await platform.deleteRecording(item.path);
+      setDeleteArmed(null);
+      if (galleryView === item.path) {
+        setGalleryView(null);
+        setVideoUrl(null);
+        setExpanded(false);
+      }
+      await refreshGallery();
+    } catch (e) {
+      setSavedMsg(`Delete failed: ${String(e)}`);
     }
   };
 
@@ -544,6 +577,7 @@ export default function App() {
               </button>
               {galleryItems.find((i) => i.path === galleryView)?.kind === "video" ? (
                 videoUrl ? (
+                  <>
                   <div className={expanded ? "player expanded" : "player"} ref={playerWrapRef}>
                     <div className="player-stage">
                       <video
@@ -604,6 +638,27 @@ export default function App() {
                       </button>
                     </div>
                   </div>
+                  <div className="gallery-actions player-actions">
+                    <button
+                      className="tgl"
+                      onClick={() => {
+                        const it = galleryItems.find((i) => i.path === galleryView);
+                        if (it) void shareItem(it);
+                      }}
+                    >
+                      Share
+                    </button>
+                    <button
+                      className={`tgl ${deleteArmed === galleryView ? "on red" : ""}`}
+                      onClick={() => {
+                        const it = galleryItems.find((i) => i.path === galleryView);
+                        if (it) void deleteItem(it);
+                      }}
+                    >
+                      {deleteArmed === galleryView ? "Confirm delete?" : "Delete"}
+                    </button>
+                  </div>
+                  </>
                 ) : (
                   <p className="gallery-empty">Preparing video… converting to MP4 if needed.</p>
                 )
@@ -640,6 +695,14 @@ export default function App() {
                           alt=""
                           onClick={() => setGalleryView(item.path)}
                         />
+                      ) : item.kind === "video" && galleryThumbs[item.path] ? (
+                        <div
+                          className="gallery-thumb-wrap"
+                          onClick={() => void openVideo(item)}
+                        >
+                          <img className="gallery-thumb" src={galleryThumbs[item.path]} alt="" />
+                          <span className="gallery-play">▶</span>
+                        </div>
                       ) : (
                         <div
                           className={`gallery-thumb gallery-thumb-video${
@@ -656,9 +719,17 @@ export default function App() {
                       <div className="gallery-meta">
                         {fmtBytes(item.bytes)} · {fmtTime(item.modifiedMs)}
                       </div>
-                      <button className="tgl" onClick={() => void shareItem(item)}>
-                        Share
-                      </button>
+                      <div className="gallery-actions">
+                        <button className="tgl" onClick={() => void shareItem(item)}>
+                          Share
+                        </button>
+                        <button
+                          className={`tgl ${deleteArmed === item.path ? "on red" : ""}`}
+                          onClick={() => void deleteItem(item)}
+                        >
+                          {deleteArmed === item.path ? "Confirm?" : "Delete"}
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>

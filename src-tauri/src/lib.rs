@@ -775,6 +775,76 @@ async fn car_ensure_mp4(
 }
 
 #[tauri::command]
+async fn car_video_thumbnail(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<Value, String> {
+    let file = recording_file(&state, &path)?;
+    let mp4 = ensure_mp4_file(&app, &state, &file).await?;
+    let thumb = mp4.with_extension("thumb.jpg");
+    if thumb.exists() {
+        return Ok(json!({ "path": thumb.display().to_string() }));
+    }
+    state.note(
+        "car_video_thumbnail",
+        &format!("mp4={} thumb={}", mp4.display(), thumb.display()),
+    );
+    #[cfg(target_os = "android")]
+    {
+        android_net::android::call::<Value>(
+            &app,
+            "getVideoThumbnail",
+            json!({
+                "path": mp4.display().to_string(),
+                "thumbPath": thumb.display().to_string(),
+            }),
+        )
+        .await
+        .map_err(|e| format!("thumbnail failed: {e}"))?;
+        if thumb.exists() {
+            return Ok(json!({ "path": thumb.display().to_string() }));
+        }
+        return Err("thumbnail extraction produced no file".to_string());
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        Err("Video thumbnails are Android-only.".to_string())
+    }
+}
+
+#[tauri::command]
+fn car_delete_recording(state: State<'_, AppState>, path: String) -> Result<Value, String> {
+    let file = recording_file(&state, &path)?;
+    let ext = file
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    // Delete the file plus its conversion siblings (AVI <-> MP4 pair
+    // and the extracted thumbnail), all inside the recordings dirs.
+    let mut candidates = vec![file.clone(), file.with_extension("thumb.jpg")];
+    if ext == "avi" {
+        candidates.push(file.with_extension("mp4"));
+    } else if ext == "mp4" {
+        candidates.push(file.with_extension("avi"));
+    }
+    let mut removed = 0u32;
+    for cand in candidates {
+        if cand.exists() && recording_file(&state, &cand.to_string_lossy()).is_ok() {
+            if std::fs::remove_file(&cand).is_ok() {
+                removed += 1;
+            }
+        }
+    }
+    state.note(
+        "car_delete_recording",
+        &format!("path={} removed={removed}", file.display()),
+    );
+    Ok(json!({ "path": file.display().to_string(), "removed": removed }))
+}
+
+#[tauri::command]
 async fn car_share_recording(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -1024,6 +1094,8 @@ pub fn run() {
             car_read_recording_data,
             car_share_recording,
             car_ensure_mp4,
+            car_video_thumbnail,
+            car_delete_recording,
             adb_status,
             adb_discover_pairing_port,
             adb_pair,

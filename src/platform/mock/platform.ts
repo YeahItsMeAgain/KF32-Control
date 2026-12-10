@@ -206,6 +206,14 @@ export function createMockPlatform(): Platform {
       note(`ensureMp4 (simulated) ${path} -> ${mp4}`);
       return mp4;
     },
+    async videoThumbnail(path: string): Promise<string> {
+      const thumb = path.replace(/\.(avi|mp4)$/i, ".thumb.jpg");
+      note(`videoThumbnail (simulated) ${path} -> ${thumb}`);
+      return thumb;
+    },
+    async deleteRecording(path: string): Promise<void> {
+      note(`deleteRecording (simulated) ${path}`);
+    },
     async diagnosticsText(): Promise<string> {
       return lines.join("\n");
     },

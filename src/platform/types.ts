@@ -129,6 +129,9 @@ export interface Platform {
   shareRecording(path: string, kind: "photo" | "video"): Promise<void>;
   /** Resolve a recording to a playable MP4 URL (converting AVI once, cached). */
   ensureMp4(path: string): Promise<string>;
+  /** Extract (once, cached) a JPEG preview frame for a video. Returns its path. */
+  videoThumbnail(path: string): Promise<string>;
+  deleteRecording(path: string): Promise<void>;
   diagnosticsText(): Promise<string>;
   logDiagnostic(event: string, message: string): Promise<void>;
 }

@@ -10,6 +10,8 @@ import android.app.RemoteInput
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.Network
@@ -31,6 +33,7 @@ import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 import java.net.Inet4Address
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -61,6 +64,12 @@ class ShareFileArgs {
 class ConvertArgs {
   var aviPath: String = ""
   var mp4Path: String = ""
+}
+
+@InvokeArg
+class ThumbnailArgs {
+  var path: String = ""
+  var thumbPath: String = ""
 }
 
 /**
@@ -423,6 +432,42 @@ class NetPlugin(private val activity: Activity) : Plugin(activity) {
       } catch (e: Exception) {
         Log.e("KF32Net", "MP4 conversion failed", e)
         activity.runOnUiThread { invoke.reject("MP4 conversion failed: ${e.message}") }
+      }
+    }
+  }
+
+  @Command
+  fun getVideoThumbnail(invoke: Invoke) {
+    val args = try {
+      invoke.parseArgs(ThumbnailArgs::class.java)
+    } catch (e: Exception) {
+      invoke.reject("Invalid thumbnail arguments: ${e.message}")
+      return
+    }
+    executor.execute {
+      try {
+        val retriever = MediaMetadataRetriever()
+        var bitmap: Bitmap? = null
+        try {
+          retriever.setDataSource(args.path)
+          bitmap =
+            retriever.getFrameAtTime(1_000_000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+              ?: retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+        } finally {
+          retriever.release()
+        }
+        val frame = bitmap ?: throw RuntimeException("no frame decoded")
+        FileOutputStream(File(args.thumbPath)).use { out ->
+          frame.compress(Bitmap.CompressFormat.JPEG, 85, out)
+        }
+        frame.recycle()
+        val o = JSObject()
+        o.put("ok", true)
+        o.put("bytes", File(args.thumbPath).length())
+        resolveOnUi(invoke, o)
+      } catch (e: Exception) {
+        Log.e("KF32Net", "video thumbnail failed", e)
+        activity.runOnUiThread { invoke.reject("Video thumbnail failed: ${e.message}") }
       }
     }
   }
