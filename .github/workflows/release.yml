@@ -100,10 +100,23 @@ jobs:
           KF32FPV_KEYSTORE_PASS: ${{ secrets.KF32FPV_KEYSTORE_PASS }}
           KF32FPV_KEY_ALIAS: ${{ secrets.KF32FPV_KEY_ALIAS }}
 
+      # Publish with the runner's gh + GITHUB_TOKEN. Uses curated notes
+      # from docs/release-<tag>.md when present, else auto-generated.
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            dist-release/KF32FPV-*.apk
-            dist-release/SHA256SUMS.txt
-          generate_release_notes: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${{ github.ref_name }}"
+          NOTES_FLAG="--generate-notes"
+          if [[ -f "docs/release-${TAG}.md" ]]; then
+            NOTES_FLAG="--notes-file docs/release-${TAG}.md"
+          fi
+          # shellcheck disable=SC2086
+          gh release create "$TAG" \
+            dist-release/KF32FPV-*.apk \
+            dist-release/SHA256SUMS.txt \
+            --repo "${{ github.repository }}" \
+            --title "KF32 FPV ${TAG#v}" \
+            $NOTES_FLAG \
+            --latest
