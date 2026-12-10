@@ -607,6 +607,26 @@ export default function App() {
                           <span>▶</span>
                         </button>
                       )}
+                      <div className="gallery-actions player-actions">
+                        <button
+                          className="tgl"
+                          onClick={() => {
+                            const it = galleryItems.find((i) => i.path === galleryView);
+                            if (it) void shareItem(it);
+                          }}
+                        >
+                          Share
+                        </button>
+                        <button
+                          className={`tgl ${deleteArmed === galleryView ? "on red" : ""}`}
+                          onClick={() => {
+                            const it = galleryItems.find((i) => i.path === galleryView);
+                            if (it) void deleteItem(it);
+                          }}
+                        >
+                          {deleteArmed === galleryView ? "Confirm delete?" : "Delete"}
+                        </button>
+                      </div>
                     </div>
                     <div className="player-bar">
                       <button
@@ -637,26 +657,6 @@ export default function App() {
                         {expanded ? "✕" : "⛶"}
                       </button>
                     </div>
-                  </div>
-                  <div className="gallery-actions player-actions">
-                    <button
-                      className="tgl"
-                      onClick={() => {
-                        const it = galleryItems.find((i) => i.path === galleryView);
-                        if (it) void shareItem(it);
-                      }}
-                    >
-                      Share
-                    </button>
-                    <button
-                      className={`tgl ${deleteArmed === galleryView ? "on red" : ""}`}
-                      onClick={() => {
-                        const it = galleryItems.find((i) => i.path === galleryView);
-                        if (it) void deleteItem(it);
-                      }}
-                    >
-                      {deleteArmed === galleryView ? "Confirm delete?" : "Delete"}
-                    </button>
                   </div>
                   </>
                 ) : (

@@ -716,8 +716,14 @@ body {
   flex: 1 1 0;
 }
 .player-actions {
-  margin-top: 8px;
-  max-width: 560px;
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+}
+.player-actions .tgl {
+  background: rgba(20, 21, 24, 0.85);
+  /* Override the tile-row flex:1 1 0 so labels keep natural width. */
+  flex: 0 0 auto;
 }
 
 /* In-app video player (custom themed controls, no native chrome). */
@@ -728,21 +734,21 @@ body {
   border-radius: 12px;
   overflow: hidden;
   margin-top: 10px;
-  /* Size from the panel space left after the header, back button
-     and control bar, so the whole player fits without scrolling. */
-  width: min(100%, calc((100dvh - 230px) * 640 / 352));
-  margin-inline: auto;
+  width: 100%;
+  /* As a .panel flex item, never shrink: overflow:hidden would
+     otherwise zero the automatic minimum size and clip the bar. */
+  flex: 0 0 auto;
 }
 .player-stage {
   position: relative;
   background: #000;
+  /* Stage height from the panel space left after header, back
+     button, control bar and actions row. */
+  height: max(120px, min(52vh, calc(100dvh - 260px)));
 }
 .player video {
   width: 100%;
-  height: auto;
-  aspect-ratio: 640 / 352;
-  /* Safety cap matching the .player width derivation above. */
-  max-height: 48vh;
+  height: 100%;
   object-fit: contain;
   display: block;
   background: #000;
@@ -800,6 +806,8 @@ body {
   padding: 8px 10px;
   background: rgba(20, 21, 24, 0.94);
   border-top: 1px solid var(--line);
+  flex: 0 0 auto;
+  min-height: 52px;
 }
 .player-btn {
   flex: 0 0 auto;
