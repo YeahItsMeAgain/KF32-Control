@@ -60,6 +60,7 @@ export default function App() {
   const [playing, setPlaying] = useState(false);
   const [curTime, setCurTime] = useState(0);
   const [duration, setDuration] = useState(0);
+  const [expanded, setExpanded] = useState(false);
   const [relayInfo, setRelayInfo] = useState("");
   const [adbStatus, setAdbStatus] = useState<AdbStatus | null>(null);
   const [pairPort, setPairPort] = useState<number | null>(null);
@@ -301,6 +302,7 @@ export default function App() {
     setPlaying(false);
     setCurTime(0);
     setDuration(0);
+    setExpanded(false);
     try {
       setSavedMsg("Preparing video (converting to MP4 if needed)…");
       const url = await platform.ensureMp4(item.path);
@@ -338,15 +340,11 @@ export default function App() {
     setCurTime(value);
   };
 
-  const toggleFullscreen = () => {
-    const el = playerWrapRef.current;
-    if (!el) return;
-    if (document.fullscreenElement) {
-      void document.exitFullscreen().catch(() => undefined);
-    } else if (el.requestFullscreen) {
-      void el.requestFullscreen().catch(() => undefined);
-    }
-  };
+  // Expanded theater mode is pure CSS (fixed inset + contained
+  // video): Android WebView mishandles element.requestFullscreen()
+  // on arbitrary divs (lost controls / black / stretched picture),
+  // so we never call the Fullscreen API here.
+  const toggleFullscreen = () => setExpanded((v) => !v);
 
   // Car-button events from the module ('M' photo / 'X' record
   // replies): act like stock, which self-clicks its photo/record
@@ -535,6 +533,7 @@ export default function App() {
                 onClick={() => {
                   setGalleryView(null);
                   setVideoUrl(null);
+                  setExpanded(false);
                   if (videoObjectRef.current) {
                     URL.revokeObjectURL(videoObjectRef.current);
                     videoObjectRef.current = null;
@@ -545,7 +544,7 @@ export default function App() {
               </button>
               {galleryItems.find((i) => i.path === galleryView)?.kind === "video" ? (
                 videoUrl ? (
-                  <div className="player" ref={playerWrapRef}>
+                  <div className={expanded ? "player expanded" : "player"} ref={playerWrapRef}>
                     <div className="player-stage">
                       <video
                         ref={videoRef}
@@ -599,9 +598,9 @@ export default function App() {
                       <button
                         className="player-btn"
                         onClick={toggleFullscreen}
-                        aria-label="Fullscreen"
+                        aria-label={expanded ? "Exit expanded view" : "Expand video"}
                       >
-                        ⛶
+                        {expanded ? "✕" : "⛶"}
                       </button>
                     </div>
                   </div>
