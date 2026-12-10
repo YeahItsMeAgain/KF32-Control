@@ -77,8 +77,12 @@ android {
             if (releaseSigningReady) {
                 signingConfig = signingConfigs.getByName("release")
             }
+            // R8 fails on libadb-android's reference to the missing
+            // AdbProtocol$AuthType class, and shrinking risks the
+            // reflection-registered Tauri plugins; keep release
+            // unminified like debug.
             optimization {
-               enable = true
+               enable = false
             }
             proguardFiles(
                 *fileTree(".") {
