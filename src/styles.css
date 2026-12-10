@@ -693,6 +693,10 @@ body {
   border-radius: 12px;
   overflow: hidden;
   margin-top: 10px;
+  /* Fit the stage to the viewport height so the picture, control
+     bar, and panel heading all stay on screen without scrolling. */
+  width: min(100%, calc(48vh * 640 / 352));
+  margin-inline: auto;
 }
 .player-stage {
   position: relative;
@@ -701,9 +705,9 @@ body {
 .player video {
   width: 100%;
   height: auto;
-  /* Cap the picture height to the viewport so the control bar
-     below stays visible without scrolling the panel. */
-  max-height: 56vh;
+  aspect-ratio: 640 / 352;
+  /* Safety cap matching the .player width derivation above. */
+  max-height: 48vh;
   object-fit: contain;
   display: block;
   background: #000;
