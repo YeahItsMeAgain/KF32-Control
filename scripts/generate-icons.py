@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Regenerate app icons from the photo-faithful v2 logo concepts.
 
-- Concept 1 (hero-34): primary brand mark -> src-tauri/icons/* desktop
-  icons and public/logo.png (the in-app header brand mark)
+- Cleaned hero (side-pure, assets/logo-concepts-v3/): primary brand
+  mark -> src-tauri/icons/* desktop icons and public/logo.png (the
+  in-app header brand mark)
 - Concept 2 (front-face): Android launcher icon -> mipmap legacy
   full-bleed icons plus adaptive-icon foregrounds (transparent cutout
   kept inside the 66dp safe zone)
@@ -24,13 +25,14 @@ from collections import deque
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RES = os.path.join(ROOT, "src-tauri", "gen", "android", "app", "src", "main", "res")
 CONCEPTS = os.path.join(ROOT, "assets", "logo-concepts-v2")
+CONCEPTS_V3 = os.path.join(ROOT, "assets", "logo-concepts-v3")
 BG = (20, 21, 24, 255)
 
 
-def load_concept(name):
+def load_concept(name, base=CONCEPTS):
     from PIL import Image
 
-    return Image.open(os.path.join(CONCEPTS, name)).convert("RGBA")
+    return Image.open(os.path.join(base, name)).convert("RGBA")
 
 
 def content_bbox(img):
@@ -106,7 +108,7 @@ def main() -> int:
         print("Pillow required: pip install Pillow", file=sys.stderr)
         return 1
 
-    hero = square_crop(load_concept("concept-1-hero-34.png"))
+    hero = square_crop(load_concept("concept-3-side-pure.png", CONCEPTS_V3))
     front = square_crop(load_concept("concept-2-front-face.png"))
     climb = cutout(load_concept("concept-3-side-climb.png"))
 
