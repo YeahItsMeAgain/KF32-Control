@@ -1025,7 +1025,7 @@ export default function App() {
       )}
 
       <footer className="footer">
-        KF32 FPV v0.6.1 · open-source driving app · see docs/PROTOCOL.md
+        KF32 FPV v0.6.2 · open-source driving app · see docs/PROTOCOL.md
       </footer>
     </div>
   );
