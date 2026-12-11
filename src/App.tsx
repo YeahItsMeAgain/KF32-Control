@@ -52,6 +52,9 @@ export default function App() {
   const [showGallery, setShowGallery] = useState(false);
   const [galleryItems, setGalleryItems] = useState<RecordingItem[]>([]);
   const [galleryThumbs, setGalleryThumbs] = useState<Record<string, string>>({});
+  // Videos whose preview frame is still converting (spinner tiles).
+  const [thumbLoading, setThumbLoading] = useState<Record<string, boolean>>({});
+  const thumbInFlight = useRef<Set<string>>(new Set());
   const [galleryView, setGalleryView] = useState<string | null>(null);
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const videoObjectRef = useRef<string | null>(null);
@@ -381,25 +384,55 @@ export default function App() {
     try {
       const items = await platform.listRecordings();
       setGalleryItems(items);
-      const thumbs: Record<string, string> = {};
-      for (const item of items) {
-        if (item.kind !== "photo") continue;
-        try {
-          thumbs[item.path] = await platform.readRecordingData(item.path);
-        } catch {
-          // Thumbnail fetch failed; the item still lists by name.
+      const photoThumbs: Record<string, string> = {};
+      await Promise.all(
+        items
+          .filter((item) => item.kind === "photo")
+          .map(async (item) => {
+            try {
+              photoThumbs[item.path] = await platform.readRecordingData(item.path);
+            } catch {
+              // Thumbnail fetch failed; the item still lists by name.
+            }
+          }),
+      );
+      // Publish photos (and any already-extracted video previews) now;
+      // videos still converting keep their spinner tiles below.
+      setGalleryThumbs((prev) => {
+        const next: Record<string, string> = { ...photoThumbs };
+        for (const item of items) {
+          if (item.kind === "video" && prev[item.path]) next[item.path] = prev[item.path];
         }
-      }
+        return next;
+      });
+      // Convert each remaining video preview in the background: the tile
+      // shows a spinner (thumbLoading) and flips to the frame the moment
+      // its own conversion lands, instead of the whole gallery waiting
+      // on every conversion sequentially.
+      const loading: Record<string, boolean> = {};
       for (const item of items) {
-        if (item.kind !== "video") continue;
-        try {
-          const thumbPath = await platform.videoThumbnail(item.path);
-          thumbs[item.path] = await platform.readRecordingData(thumbPath);
-        } catch {
-          // Thumbnail extraction failed; tile falls back to VIDEO label.
-        }
+        if (item.kind !== "video" || galleryThumbs[item.path]) continue;
+        loading[item.path] = true;
+        if (thumbInFlight.current.has(item.path)) continue;
+        thumbInFlight.current.add(item.path);
+        void (async () => {
+          try {
+            const thumbPath = await platform.videoThumbnail(item.path);
+            const data = await platform.readRecordingData(thumbPath);
+            setGalleryThumbs((prev) => ({ ...prev, [item.path]: data }));
+          } catch {
+            // Preview failed; tile falls back to the VIDEO label.
+          } finally {
+            thumbInFlight.current.delete(item.path);
+            setThumbLoading((prev) => {
+              const next = { ...prev };
+              delete next[item.path];
+              return next;
+            });
+          }
+        })();
       }
-      setGalleryThumbs(thumbs);
+      setThumbLoading(loading);
     } catch (e) {
       setSavedMsg(`Gallery failed: ${String(e)}`);
     }
@@ -815,6 +848,14 @@ export default function App() {
                         >
                           <img className="gallery-thumb" src={galleryThumbs[item.path]} alt="" />
                           <span className="gallery-play">▶</span>
+                        </div>
+                      ) : item.kind === "video" && thumbLoading[item.path] ? (
+                        <div
+                          className="gallery-thumb gallery-thumb-video gallery-openable gallery-converting"
+                          onClick={() => void openVideo(item)}
+                        >
+                          <span className="gallery-spinner" aria-hidden="true" />
+                          <span className="gallery-converting-label">Converting…</span>
                         </div>
                       ) : (
                         <div

@@ -52,6 +52,11 @@ pub struct AppState {
     control_open: AtomicBool,
     sock_stop: Arc<AtomicBool>,
     sock_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+    /// MP4 paths with an AVI→MP4 conversion currently running. The
+    /// gallery kicks off preview conversions in the background, so a
+    /// tap-to-play (or a second refresh) must join the in-flight
+    /// conversion instead of transcoding into the same file twice.
+    mp4_inflight: Mutex<std::collections::HashSet<PathBuf>>,
 }
 
 impl AppState {
@@ -736,27 +741,55 @@ async fn ensure_mp4_file(
         "car_convert_mp4",
         &format!("avi={} mp4={}", file.display(), mp4.display()),
     );
-    #[cfg(target_os = "android")]
-    {
-        android_net::android::call::<Value>(
-            app,
-            "convertAviToMp4",
-            json!({
-                "aviPath": file.display().to_string(),
-                "mp4Path": mp4.display().to_string(),
-            }),
-        )
-        .await
-        .map_err(|e| format!("MP4 conversion failed: {e}"))?;
+    // Single-flight: claim this MP4 path, or wait for whoever claimed it.
+    let deadline = Instant::now() + Duration::from_secs(180);
+    loop {
         if mp4.exists() {
             return Ok(mp4);
         }
-        Err("MP4 conversion produced no file".to_string())
+        let claimed = {
+            let mut set = state.mp4_inflight.lock().unwrap();
+            set.insert(mp4.clone())
+        };
+        if claimed {
+            break;
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "MP4 conversion timed out waiting for the in-flight conversion of {}",
+                mp4.display()
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
     }
-    #[cfg(not(target_os = "android"))]
-    {
-        Err("MP4 conversion is Android-only.".to_string())
+    let result: Result<PathBuf, String> = {
+        #[cfg(target_os = "android")]
+        {
+            match android_net::android::call::<Value>(
+                app,
+                "convertAviToMp4",
+                json!({
+                    "aviPath": file.display().to_string(),
+                    "mp4Path": mp4.display().to_string(),
+                }),
+            )
+            .await
+            {
+                Ok(_) if mp4.exists() => Ok(mp4.clone()),
+                Ok(_) => Err("MP4 conversion produced no file".to_string()),
+                Err(e) => Err(format!("MP4 conversion failed: {e}")),
+            }
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = &mp4;
+            Err("MP4 conversion is Android-only.".to_string())
+        }
+    };
+    if let Ok(mut set) = state.mp4_inflight.lock() {
+        set.remove(&mp4);
     }
+    result
 }
 
 #[tauri::command]
@@ -1211,6 +1244,7 @@ pub fn run() {
                 control_open: AtomicBool::new(false),
                 sock_stop: Arc::new(AtomicBool::new(false)),
                 sock_thread: Mutex::new(None),
+                mp4_inflight: Mutex::new(std::collections::HashSet::new()),
             };
             state.note("app_start", "KF32 FPV shell started");
             app.manage(state);

@@ -667,6 +667,28 @@ body {
   letter-spacing: 2px;
   cursor: default;
 }
+.gallery-converting {
+  flex-direction: column;
+  gap: 8px;
+}
+.gallery-spinner {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 3px solid rgba(181, 192, 206, 0.25);
+  border-top-color: #b48a4c;
+  animation: kf32-spin 0.9s linear infinite;
+}
+@keyframes kf32-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.gallery-converting-label {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 1px;
+}
 .gallery-name {
   font-size: 12px;
   font-weight: 700;
