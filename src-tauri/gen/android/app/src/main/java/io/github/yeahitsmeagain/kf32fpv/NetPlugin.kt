@@ -594,12 +594,12 @@ class NetPlugin(private val activity: Activity) : Plugin(activity) {
         putExtra(Intent.EXTRA_STREAM, uri)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
       }
-      activity.startActivity(Intent.createChooser(intent, "Share recording"))
+      activity.startActivity(Intent.createChooser(intent, "Share"))
       val o = JSObject()
       o.put("ok", true)
       invoke.resolve(o)
-    } catch (e: Exception) {
-      invoke.reject("Share failed: ${e.message}")
+    } catch (e: Throwable) {
+      invoke.reject("Share failed: ${e.javaClass.simpleName}: ${e.message}")
     }
   }
 

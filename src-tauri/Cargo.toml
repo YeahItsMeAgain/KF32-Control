@@ -1,6 +1,6 @@
 [package]
 name = "kf32fpv"
-version = "0.6.0"
+version = "0.6.1"
 description = "KF32 FPV — Tauri driving app for the KF32 MAX mini RC car"
 authors = ["KF32 FPV contributors"]
 edition = "2021"

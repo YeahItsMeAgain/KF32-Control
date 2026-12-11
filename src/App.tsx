@@ -70,6 +70,7 @@ export default function App() {
   // One self-ADB operation at a time: the native plugin serializes on a
   // single executor, and stacked taps would queue minutes-long retries.
   const [adbBusy, setAdbBusy] = useState<string | null>(null);
+  const [sharingDiag, setSharingDiag] = useState(false);
 
   const axesRef = useRef({ throttle: 0, steer: 0, buttons: 0 });
   // (Gravity tilt driving, snake/left/right pulse buttons, and the
@@ -238,6 +239,25 @@ export default function App() {
       adbFail("Enabling dual Wi-Fi", e);
     } finally {
       setAdbBusy(null);
+    }
+  };
+
+  const shareDiag = async () => {
+    if (sharingDiag) return;
+    setSharingDiag(true);
+    try {
+      await platform.shareDiagnostics();
+      setDualMsg("Diagnostics share sheet opened.");
+      void platform
+        .logDiagnostic("diagnostics_share", "share sheet opened")
+        .catch(() => undefined);
+      await refreshDiag();
+    } catch (e) {
+      const text = `Sharing diagnostics failed: ${String(e)}`;
+      setDualMsg(text);
+      void platform.logDiagnostic("diagnostics_share_error", text).catch(() => undefined);
+    } finally {
+      setSharingDiag(false);
     }
   };
 
@@ -951,13 +971,20 @@ export default function App() {
             >
               Copy log
             </button>
+            <button
+              className="chip-btn"
+              disabled={sharingDiag}
+              onClick={() => void shareDiag()}
+            >
+              {sharingDiag ? "Sharing…" : "Share log"}
+            </button>
           </div>
           <pre className="diag-log">{diagText || "(empty)"}</pre>
         </section>
       )}
 
       <footer className="footer">
-        KF32 FPV v0.6.0 · open-source driving app · see docs/PROTOCOL.md
+        KF32 FPV v0.6.1 · open-source driving app · see docs/PROTOCOL.md
       </footer>
     </div>
   );

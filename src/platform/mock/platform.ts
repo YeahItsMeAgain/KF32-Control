@@ -217,6 +217,9 @@ export function createMockPlatform(): Platform {
     async diagnosticsText(): Promise<string> {
       return lines.join("\n");
     },
+    async shareDiagnostics(): Promise<void> {
+      note("shareDiagnostics (simulated) diagnostics log as text");
+    },
     async logDiagnostic(event: string, message: string): Promise<void> {
       note(`${event} ${message}`);
     },

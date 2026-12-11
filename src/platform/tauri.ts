@@ -30,7 +30,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
     const timer = window.setTimeout(() => {
       reject(
         new Error(
-          `${label} timed out after ${Math.round(ms / 1000)}s — the native ADB plugin did not answer. Wireless Debugging may be off or busy; retry in a moment.`,
+          `${label} timed out after ${Math.round(ms / 1000)}s — the native plugin did not answer. It may be off or busy; retry in a moment.`,
         ),
       );
     }, ms);
@@ -160,6 +160,9 @@ export function createTauriPlatform(invoke: InvokeFn): Platform {
     },
     async diagnosticsText(): Promise<string> {
       return invoke<string>("diagnostics_text");
+    },
+    async shareDiagnostics(): Promise<void> {
+      await withTimeout(invoke("diagnostics_share"), 20_000, "Sharing diagnostics");
     },
     async logDiagnostic(event: string, message: string): Promise<void> {
       await invoke("diagnostics_append", { event, message }).catch(() => undefined);

@@ -1107,6 +1107,66 @@ fn diagnostics_text(state: State<'_, AppState>) -> String {
     }
 }
 
+/// Export the rolling diagnostics log to a cache text file and open the
+/// Android share sheet for it (`text/plain`), so a bug report carries the
+/// log without copy-paste. Cache dir is covered by the FileProvider
+/// `cache-path`. The log never contains secrets (see RollingLog rules);
+/// the pairing code in particular is never logged.
+#[tauri::command]
+async fn diagnostics_share(app: AppHandle, state: State<'_, AppState>) -> Result<Value, String> {
+    state.note("diagnostics_share", "requested");
+    let body = match state.log.lock() {
+        Ok(log) => log.read_all(),
+        Err(_) => String::new(),
+    };
+    let body = if body.trim().is_empty() {
+        "(no diagnostics recorded yet)\n".to_string()
+    } else {
+        body
+    };
+    let exported = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let text = format!(
+        "KF32 FPV diagnostics (app v{}, exported_unix={})\n---\n{}",
+        env!("CARGO_PKG_VERSION"),
+        exported,
+        body
+    );
+    let dir = app
+        .path()
+        .cache_dir()
+        .unwrap_or_else(|_| std::env::temp_dir());
+    std::fs::create_dir_all(&dir).map_err(|e| format!("diagnostics share dir: {e}"))?;
+    let file = dir.join("kf32-diagnostics.txt");
+    std::fs::write(&file, &text).map_err(|e| format!("diagnostics share write: {e}"))?;
+    #[cfg(target_os = "android")]
+    {
+        return match android_net::android::call::<Value>(
+            &app,
+            "shareFile",
+            json!({ "path": file.display().to_string(), "mime": "text/plain" }),
+        )
+        .await
+        {
+            Ok(mut v) => {
+                v["path"] = json!(file.display().to_string());
+                Ok(v)
+            }
+            Err(e) => Err(format!("diagnostics share failed: {e}")),
+        };
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = &file;
+        Err(
+            "Sharing is Android-only (no share sheet on desktop). Use Copy log instead."
+                .to_string(),
+        )
+    }
+}
+
 #[tauri::command]
 fn diagnostics_append(
     state: State<'_, AppState>,
@@ -1180,6 +1240,7 @@ pub fn run() {
             open_wireless_debugging_settings,
             dual_wifi_guidance,
             diagnostics_text,
+            diagnostics_share,
             diagnostics_append,
         ])
         .run(tauri::generate_context!())

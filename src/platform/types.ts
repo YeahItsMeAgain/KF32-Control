@@ -133,5 +133,7 @@ export interface Platform {
   videoThumbnail(path: string): Promise<string>;
   deleteRecording(path: string): Promise<void>;
   diagnosticsText(): Promise<string>;
+  /** Open the Android share sheet with the diagnostics log as a text file. */
+  shareDiagnostics(): Promise<void>;
   logDiagnostic(event: string, message: string): Promise<void>;
 }
