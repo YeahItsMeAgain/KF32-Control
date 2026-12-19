@@ -25,10 +25,11 @@ Self-ADB pairing notification and discovery flow fix.
   Settings jump start only after the Android 13+ notification
   permission prompt is answered, and a denial returns immediately with
   the **Allow notifications** shortcut instead of searching silently.
-- **Loopback discovery fallback:** if the ROM does not deliver our own
-  adbd `_adb-tls-pairing._tcp` mDNS record to `NsdManager`, discovery
-  now also detects the fresh loopback pairing listener opened by the
-  Settings dialog.
+- **Correct pairing port:** discovery now relies on the
+  `_adb-tls-pairing._tcp` mDNS service and verifies the advertised port
+  accepts a loopback connection before posting the notification, so a
+  stale/closed record can no longer produce a wrong port and
+  `ECONNREFUSED` at pairing time.
 - **Returning from Settings refreshes status:** paired-key and
   secure-settings grant status update when the app becomes visible
   again after pairing from the notification.

@@ -64,8 +64,9 @@ is proven, but we implement it with a library instead of copying it:
 - **Pair once, in-app:** tapping **Find pairing port** asks for
   notification permission (Android 13+), then deep-links straight to
   Developer options (`ACTION_APPLICATION_DEVELOPMENT_SETTINGS`) while
-  discovering the pairing port via mDNS (with a fresh-loopback-listener
-  fallback for ROMs that hide our own adbd record). The user opens
+  discovering the pairing port via mDNS, validating that the advertised
+  port actually accepts loopback connections (stale records are ignored).
+  The user opens
   “Pair device with pairing code” in Settings (dialog dies if Settings
   is left), pulls down the high-importance “KF32 FPV pairing”
   notification and types the 6-digit code into its RemoteInput action,

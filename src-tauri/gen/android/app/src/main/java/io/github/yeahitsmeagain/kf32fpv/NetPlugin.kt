@@ -398,10 +398,10 @@ class NetPlugin(private val activity: Activity) : Plugin(activity) {
       )
       return
     }
-    // Snapshot loopback listeners, jump straight to Developer options, and
-    // start discovery. The pairing dialog is only advertised while open, so
-    // discovery must already be running when the user opens it; opening
-    // Settings automatically removes the race with the 90s window.
+    // Open Developer options and start mDNS discovery. The pairing dialog is
+    // only advertised while open, so discovery must already be running when
+    // the user opens it; opening Settings automatically removes the race
+    // with the 90s window.
     executeAdb(invoke, "discoverPairingPort") {
       if (Build.VERSION.SDK_INT < 30) {
         val o = JSObject()
@@ -417,11 +417,7 @@ class NetPlugin(private val activity: Activity) : Plugin(activity) {
         resolveOnUi(invoke, o)
         return@executeAdb
       }
-      // Snapshot loopback listeners before opening Settings so the pairing
-      // dialog's fresh listener can be detected even on ROMs that don't
-      // deliver our own adbd mDNS record to NsdManager.
-      val baseline = AdbMdnsDiscover.openLoopbackPorts()
-      // Now bring up Developer options while discovery is running so the user
+      // Bring up Developer options while discovery is starting so the user
       // lands straight on the Settings flow instead of watching "Finding..."
       // in the app and racing the 90s window.
       try {
@@ -433,9 +429,9 @@ class NetPlugin(private val activity: Activity) : Plugin(activity) {
         Log.w("KF32Net", "auto-opening Developer options failed: ${t.javaClass.simpleName}: ${t.message}")
       }
       // 90s: enough to open Wireless debugging and the pairing dialog.
-      val port = AdbMdnsDiscover.discoverPairingPort(
-        ctx, 90_000, baseline,
-      ) { false }
+      // mDNS only: a loopback-port sweep picked unrelated fresh listeners and
+      // handed out the wrong port, so pairing then hit ECONNREFUSED.
+      val port = AdbMdnsDiscover.discoverPairingPort(ctx, 90_000)
       var notificationPosted = false
       var blockReason: String? = null
       if (port > 0) {

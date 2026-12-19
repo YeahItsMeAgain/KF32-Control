@@ -36,86 +36,40 @@ object AdbMdnsDiscover {
 
   /** Returns the discovered port, or -1 when nothing answered in time. */
   fun discoverPort(context: Context, serviceType: String, timeoutMs: Long): Int =
-    discoverInternal(context, serviceType, timeoutMs, pollLoopback = false, baseline = emptySet(),
-      shouldStop = { false })
+    discoverInternal(context, serviceType, timeoutMs, verifyLoopback = false, shouldStop = { false })
 
   /**
-   * Pairing discovery with a loopback-open-port fallback. Some ROMs do not
-   * deliver our own adbd's _adb-tls-pairing mDNS record to the NsdManager
-   * listener, but the dialog still opens a fresh ephemeral listener port;
-   * polling open loopback ports against a baseline finds it even then.
+   * Pairing discovery that only accepts a port actually reachable on
+   * 127.0.0.1. A closed/stale mDNS record (e.g. from a previous pairing
+   * dialog) is ignored so discovery keeps listening for the live dialog.
    */
   fun discoverPairingPort(
     context: Context,
     timeoutMs: Long,
-    baseline: Set<Int>,
-    shouldStop: () -> Boolean,
+    shouldStop: () -> Boolean = { false },
   ): Int =
-    discoverInternal(context, TYPE_PAIRING, timeoutMs, pollLoopback = true, baseline = baseline,
-      shouldStop = shouldStop)
+    discoverInternal(context, TYPE_PAIRING, timeoutMs, verifyLoopback = true, shouldStop = shouldStop)
 
   /**
-   * Snapshot of TCP listeners on 127.0.0.1 in Android's ephemeral range
-   * (32768..60999), scanned in parallel so a poll finishes in a fraction of
-   * a second. Closed loopback ports fail immediately; sockets that accept
-   * are the candidates.
+   * True when a TCP listener answers on 127.0.0.1:<port>. We connect and
+   * close immediately; the pairing dialog's TLS server accepts multiple
+   * connections and this is the same address the pairing client uses.
    */
-  fun openLoopbackPorts(skip: Set<Int> = emptySet()): Set<Int> {
-    val open = Collections.synchronizedSet(mutableSetOf<Int>())
-    val workers = try {
-      Runtime.getRuntime().availableProcessors().coerceIn(4, 16)
-    } catch (t: Throwable) {
-      8
-    }
-    val pool = Executors.newFixedThreadPool(workers)
+  private fun isLoopbackPortOpen(port: Int): Boolean =
     try {
-      val done = CountDownLatch(workers)
-      for (i in 0 until workers) {
-        try {
-          pool.execute {
-            try {
-              var p = LOOPBACK_SCAN_START + i
-              while (p <= LOOPBACK_SCAN_END && !Thread.currentThread().isInterrupted) {
-                if (p !in skip) {
-                  try {
-                    Socket().use { sock ->
-                      sock.connect(InetSocketAddress("127.0.0.1", p), 25)
-                      open.add(p)
-                    }
-                  } catch (t: Throwable) {
-                    // closed — the common case on loopback (RST is immediate)
-                  }
-                }
-                p += workers
-              }
-            } catch (t: Throwable) {
-              Log.w(TAG, "loopback scan worker failed: ${t.javaClass.simpleName}: ${t.message}")
-            } finally {
-              done.countDown()
-            }
-          }
-        } catch (t: Throwable) {
-          done.countDown()
-        }
+      Socket().use { sock ->
+        sock.connect(InetSocketAddress("127.0.0.1", port), 300)
+        true
       }
-      done.await(6, TimeUnit.SECONDS)
     } catch (t: Throwable) {
-      Log.w(TAG, "loopback port scan failed: ${t.javaClass.simpleName}: ${t.message}")
-    } finally {
-      try { pool.shutdownNow() } catch (t: Throwable) { /* best effort */ }
+      false
     }
-    return synchronized(open) { open.toSet() }
-  }
-
-  private const val LOOPBACK_SCAN_START = 32768
-  private const val LOOPBACK_SCAN_END = 60999
 
   private fun discoverInternal(
     context: Context,
     serviceType: String,
     timeoutMs: Long,
-    pollLoopback: Boolean,
-    baseline: Set<Int>,
+    verifyLoopback: Boolean,
     shouldStop: () -> Boolean,
   ): Int {
     val nsd = try {
@@ -145,6 +99,16 @@ object AdbMdnsDiscover {
     val callbacks = Collections.synchronizedList(mutableListOf<NsdManager.ServiceInfoCallback>())
     val executor = Executors.newSingleThreadExecutor()
 
+    fun consider(info: NsdServiceInfo) {
+      if (port.get() > 0) return
+      val p = accept(info) ?: return
+      if (verifyLoopback && !isLoopbackPortOpen(p)) {
+        Log.w(TAG, "ignoring mDNS $serviceType port $p: 127.0.0.1:$p refused connection (stale/closed service)")
+        return
+      }
+      if (port.compareAndSet(-1, p)) latch.countDown()
+    }
+
     val listener = object : NsdManager.DiscoveryListener {
       override fun onDiscoveryStarted(type: String?) {}
       override fun onDiscoveryStopped(type: String?) {}
@@ -164,9 +128,7 @@ object AdbMdnsDiscover {
             override fun onServiceInfoCallbackUnregistered() {}
             override fun onServiceLost() {}
             override fun onServiceUpdated(updated: NsdServiceInfo) {
-              accept(updated)?.let { p ->
-                if (port.compareAndSet(-1, p)) latch.countDown()
-              }
+              consider(updated)
             }
           }
           callbacks.add(cb)
@@ -185,9 +147,7 @@ object AdbMdnsDiscover {
                 Log.w(TAG, "NSD resolve failed code=$code")
               }
               override fun onServiceResolved(resolved: NsdServiceInfo) {
-                accept(resolved)?.let { p ->
-                  if (port.compareAndSet(-1, p)) latch.countDown()
-                }
+                consider(resolved)
               }
             })
           } catch (t: Throwable) {
@@ -202,43 +162,10 @@ object AdbMdnsDiscover {
     try {
       nsd.discoverServices(serviceType, NsdManager.PROTOCOL_DNS_SD, listener)
       val deadline = System.currentTimeMillis() + timeoutMs
-      if (!pollLoopback) {
-        latch.await(timeoutMs, TimeUnit.MILLISECONDS)
-      } else {
-        while (port.get() <= 0 && !shouldStop() && System.currentTimeMillis() < deadline) {
-          val left = deadline - System.currentTimeMillis()
-          if (left <= 0) break
-          val waitMs = minOf(left, 1200L)
-          val started = System.currentTimeMillis()
-          val signaled = latch.await(waitMs, TimeUnit.MILLISECONDS)
-          if (port.get() > 0 || shouldStop()) break
-          // The latch only counts down on success or start failure. On a
-          // start failure it stays at zero, so sleep out the remainder of
-          // the slice instead of spinning the loopback scan back-to-back.
-          if (signaled && port.get() <= 0) {
-            val remaining = waitMs - (System.currentTimeMillis() - started)
-            if (remaining > 0) {
-              try {
-                Thread.sleep(remaining)
-              } catch (e: InterruptedException) {
-                Thread.currentThread().interrupt()
-                break
-              }
-            }
-            if (port.get() > 0 || shouldStop()) break
-          }
-          val fresh = try {
-            openLoopbackPorts(baseline) - baseline
-          } catch (t: Throwable) {
-            Log.w(TAG, "loopback fallback scan failed: ${t.javaClass.simpleName}: ${t.message}")
-            emptySet<Int>()
-          }
-          if (fresh.isNotEmpty()) {
-            val p = fresh.minOrNull() ?: continue
-            Log.i(TAG, "loopback fallback found new listener on port $p")
-            if (port.compareAndSet(-1, p)) break
-          }
-        }
+      while (port.get() <= 0 && !shouldStop()) {
+        val left = deadline - System.currentTimeMillis()
+        if (left <= 0) break
+        if (latch.await(minOf(left, 1000L), TimeUnit.MILLISECONDS)) break
       }
     } catch (e: InterruptedException) {
       Thread.currentThread().interrupt()
