@@ -355,30 +355,53 @@ class NetPlugin(private val activity: Activity) : Plugin(activity) {
     }
   }
 
-  @Command
-  fun discoverPairingPort(invoke: Invoke) {
-    // The pairing notification (RemoteInput) is what lets the user type the
-    // code from the Settings pairing dialog without leaving that dialog, so
-    // on Android 13+ ask for POST_NOTIFICATIONS up front. Discovery runs
-    // meanwhile and the grant is re-checked before posting, so a grant given
-    // during the wait still counts; a denial still returns the port (the
-    // in-app code field remains the fallback path).
-    if (Build.VERSION.SDK_INT >= 33 &&
-      activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
-        PackageManager.PERMISSION_GRANTED
-    ) {
+  /** Open Developer options (Wireless debugging section when the OEM honours the hint). */
+  private fun openDeveloperOptionsInternal(): String? {
+    try {
+      val intent = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).apply {
+        putExtra(":settings:fragment_args_key", "toggle_adb_wireless")
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+      activity.startActivity(intent)
+      return null
+    } catch (t: Throwable) {
       try {
-        activity.runOnUiThread {
-          try {
-            activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 4216)
-          } catch (t: Throwable) {
-            Log.w("KF32Net", "POST_NOTIFICATIONS request failed: ${t.javaClass.simpleName}: ${t.message}")
-          }
-        }
-      } catch (t: Throwable) {
-        Log.w("KF32Net", "POST_NOTIFICATIONS request failed: ${t.javaClass.simpleName}: ${t.message}")
+        activity.startActivity(
+          Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+        return null
+      } catch (t2: Throwable) {
+        Log.e("KF32Adb", "could not open Developer options", t2)
+        return "Could not open Developer options: ${t2.javaClass.simpleName}: ${t2.message}"
       }
     }
+  }
+
+  private fun resolveDiscoveryBlocked(invoke: Invoke, detail: String) {
+    val o = JSObject()
+    o.put("port", -1)
+    o.put("notificationPosted", false)
+    o.put("notificationsBlocked", true)
+    o.put("detail", detail)
+    resolveOnUi(invoke, o)
+  }
+
+  private fun startPairingDiscovery(invoke: Invoke) {
+    val ctx = activity.applicationContext
+    PairingNotifications.ensureChannel(ctx)
+    val preBlock = PairingNotifications.notificationsBlockReason(ctx)
+    if (preBlock != null) {
+      resolveDiscoveryBlocked(
+        invoke,
+        "Pairing notifications are blocked ($preBlock). Tap Allow notifications for KF32 FPV, then tap Find pairing port again - or use split-screen and enter the code below.",
+      )
+      return
+    }
+    // Snapshot loopback listeners, jump straight to Developer options, and
+    // start discovery. The pairing dialog is only advertised while open, so
+    // discovery must already be running when the user opens it; opening
+    // Settings automatically removes the race with the 90s window.
     executeAdb(invoke, "discoverPairingPort") {
       if (Build.VERSION.SDK_INT < 30) {
         val o = JSObject()
@@ -394,13 +417,25 @@ class NetPlugin(private val activity: Activity) : Plugin(activity) {
         resolveOnUi(invoke, o)
         return@executeAdb
       }
-      val ctx = activity.applicationContext
-      // 90s: the pairing dialog has to be opened in Settings after this
-      // button is tapped (leaving the app kills the dialog otherwise), and
-      // walking through Developer options takes a little time.
-      val port = AdbMdnsDiscover.discoverPort(
-        ctx, AdbMdnsDiscover.TYPE_PAIRING, 90_000,
-      )
+      // Snapshot loopback listeners before opening Settings so the pairing
+      // dialog's fresh listener can be detected even on ROMs that don't
+      // deliver our own adbd mDNS record to NsdManager.
+      val baseline = AdbMdnsDiscover.openLoopbackPorts()
+      // Now bring up Developer options while discovery is running so the user
+      // lands straight on the Settings flow instead of watching "Finding..."
+      // in the app and racing the 90s window.
+      try {
+        activity.runOnUiThread {
+          val err = openDeveloperOptionsInternal()
+          if (err != null) Log.w("KF32Net", err)
+        }
+      } catch (t: Throwable) {
+        Log.w("KF32Net", "auto-opening Developer options failed: ${t.javaClass.simpleName}: ${t.message}")
+      }
+      // 90s: enough to open Wireless debugging and the pairing dialog.
+      val port = AdbMdnsDiscover.discoverPairingPort(
+        ctx, 90_000, baseline,
+      ) { false }
       var notificationPosted = false
       var blockReason: String? = null
       if (port > 0) {
@@ -421,13 +456,55 @@ class NetPlugin(private val activity: Activity) : Plugin(activity) {
       o.put(
         "detail",
         when {
-          port <= 0 -> "No pairing service found in 90s. Tap Find pairing port, then immediately open Developer options -> Wireless debugging -> Pair device with pairing code and keep that dialog open."
-          notificationPosted -> "Pairing port $port found. The KF32 FPV pairing notification is posted - open Developer options -> Wireless debugging -> Pair device with pairing code, pull down the notification shade and tap Enter pairing code to type its 6-digit code without leaving Settings."
+          port <= 0 -> "No pairing service found in 90s. Tap Find pairing port again (it opens Developer options), then open Wireless debugging -> Pair device with pairing code and keep that dialog open."
+          notificationPosted -> "Pairing port $port found and the KF32 FPV pairing notification is posted. In Settings open Wireless debugging -> Pair device with pairing code, pull down the notification shade and tap Enter pairing code to type its 6-digit code without leaving Settings."
           blockReason != null -> "Pairing port $port found, but $blockReason. Allow notifications for KF32 FPV (tap Allow notifications), then tap Find pairing port again - or use split-screen and enter the code below."
           else -> "Pairing port $port found, but the pairing notification could not be posted. Enter the code below while the Settings pairing dialog stays open (split-screen if needed)."
         },
       )
       resolveOnUi(invoke, o)
+    }
+  }
+
+  @Command
+  fun discoverPairingPort(invoke: Invoke) {
+    // The pairing notification (RemoteInput) is what lets the user type the
+    // code from the Settings pairing dialog without leaving that dialog, so
+    // on Android 13+ ask for POST_NOTIFICATIONS first, wait for the answer,
+    // then start discovery and open Developer options.
+    val needsPermission = Build.VERSION.SDK_INT >= 33 &&
+      activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+        PackageManager.PERMISSION_GRANTED
+    if (!needsPermission) {
+      startPairingDiscovery(invoke)
+      return
+    }
+    try {
+      activity.runOnUiThread {
+        val main = activity as? MainActivity
+        if (main != null) {
+          main.requestNotificationPermission { granted ->
+            if (granted) {
+              startPairingDiscovery(invoke)
+            } else {
+              resolveDiscoveryBlocked(
+                invoke,
+                "Notification permission was denied. Tap Allow notifications for KF32 FPV, then tap Find pairing port again - or use split-screen and enter the code below.",
+              )
+            }
+          }
+        } else {
+          try {
+            activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 4216)
+          } catch (t: Throwable) {
+            Log.w("KF32Net", "POST_NOTIFICATIONS request failed: ${t.javaClass.simpleName}: ${t.message}")
+          }
+          startPairingDiscovery(invoke)
+        }
+      }
+    } catch (t: Throwable) {
+      Log.w("KF32Net", "POST_NOTIFICATIONS request failed: ${t.javaClass.simpleName}: ${t.message}")
+      startPairingDiscovery(invoke)
     }
   }
 
@@ -653,26 +730,10 @@ class NetPlugin(private val activity: Activity) : Plugin(activity) {
 
   @Command
   fun openWirelessDebuggingSettings(invoke: Invoke) {
-    try {
-      val intent = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).apply {
-        putExtra(":settings:fragment_args_key", "toggle_adb_wireless")
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-      }
-      activity.startActivity(intent)
-    } catch (t: Throwable) {
-      try {
-        activity.startActivity(
-          Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        )
-      } catch (t2: Throwable) {
-        Log.e("KF32Adb", "could not open Developer options", t2)
-        rejectOnUi(
-          invoke,
-          "Could not open Developer options: ${t2.javaClass.simpleName}: ${t2.message}",
-        )
-        return
-      }
+    val err = openDeveloperOptionsInternal()
+    if (err != null) {
+      rejectOnUi(invoke, err)
+      return
     }
     val o = JSObject()
     o.put("opened", true)

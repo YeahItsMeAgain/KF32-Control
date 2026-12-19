@@ -56,6 +56,22 @@ class MainActivity : TauriActivity() {
     mark("webview-created")
   }
 
+  /**
+   * Request POST_NOTIFICATIONS through WryActivity's ActivityResultLauncher so
+   * the pairing flow knows when the user answered (and can open Developer
+   * options only after the prompt is dismissed). Never throws.
+   */
+  fun requestNotificationPermission(onResult: (Boolean) -> Unit) {
+    try {
+      requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS)) { granted ->
+        onResult(granted == true)
+      }
+    } catch (t: Throwable) {
+      android.util.Log.e("KF32FPV", "notification permission request failed", t)
+      onResult(false)
+    }
+  }
+
   override fun onResume() {
     super.onResume()
     mark("onResume")

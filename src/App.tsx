@@ -173,6 +173,21 @@ export default function App() {
     }
   };
 
+  // Refresh paired/grant status when returning from Settings after pairing
+  // via the notification (the app is paused while the Settings dialog is up).
+  useEffect(() => {
+    if (!showDiag) return;
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void refreshDiag();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onVisible);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onVisible);
+    };
+  }, [showDiag]);
+
   // --- self-ADB Diagnostics actions: every path ends in visible text + a
   // diagnostics-log line, and busy always resets (adapter calls are bounded). ---
   const adbFail = (label: string, e: unknown) => {
@@ -994,13 +1009,13 @@ export default function App() {
               )}
             </div>
             <p className="hint">
-              Tap <strong>Find pairing port</strong> first (it searches for 90 s),
-              then immediately open <strong>Developer options → Wireless
-              debugging → “Pair device with pairing code”</strong>. Keep that
-              dialog open, pull down the notification shade and tap{" "}
-              <strong>Enter pairing code</strong> in the “KF32 FPV pairing”
-              notification — typing it there lets you stay in Settings. The
-              code field below is the split-screen fallback:
+              Tap <strong>Find pairing port</strong> — it opens{" "}
+              <strong>Developer options</strong> automatically and searches for
+              90 s. Open <strong>Wireless debugging → “Pair device with pairing
+              code”</strong>, keep that dialog open, pull down the notification
+              shade and tap <strong>Enter pairing code</strong> in the “KF32 FPV
+              pairing” notification — typing it there lets you stay in Settings.
+              The code field below is the split-screen fallback:
             </p>
             <div className="cmd-row">
               <input

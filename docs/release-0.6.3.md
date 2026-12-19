@@ -4,7 +4,7 @@
 
 ## KF32 FPV 0.6.3
 
-Self-ADB pairing notification fix.
+Self-ADB pairing notification and discovery flow fix.
 
 ### What's fixed
 
@@ -17,12 +17,22 @@ Self-ADB pairing notification fix.
   reports whether notifications/permission blocked the prompt and adds
   an **Allow notifications** button that opens the app's notification
   settings.
-- **Pairing discovery window extended from 20 s to 90 s:** after tapping
-  **Find pairing port**, there is enough time to open Developer options
-  → Wireless debugging → “Pair device with pairing code”. The UI
-  instructions now spell out that order and how to enter the code from
-  the notification shade without leaving the Settings dialog.
-- **Diagnostics logging** now records `notificationPosted` and
+- **Find pairing port no longer just sits on “Finding… (90s)”:** after
+  the notification permission prompt is answered, the app now opens
+  **Developer options** automatically and runs discovery while you
+  navigate to **Wireless debugging → “Pair device with pairing code”**.
+- **Notification permission is awaited first:** the 90 s discovery and
+  Settings jump start only after the Android 13+ notification
+  permission prompt is answered, and a denial returns immediately with
+  the **Allow notifications** shortcut instead of searching silently.
+- **Loopback discovery fallback:** if the ROM does not deliver our own
+  adbd `_adb-tls-pairing._tcp` mDNS record to `NsdManager`, discovery
+  now also detects the fresh loopback pairing listener opened by the
+  Settings dialog.
+- **Returning from Settings refreshes status:** paired-key and
+  secure-settings grant status update when the app becomes visible
+  again after pairing from the notification.
+- **Diagnostics logging** records `notificationPosted` and
   `notificationsBlocked` for the discovery step.
 
 Everything else — dual Wi-Fi with the hardened self-ADB flow,

@@ -61,12 +61,17 @@ is proven, but we implement it with a library instead of copying it:
   (same-device pairing on Android 15/16 needs the Conscrypt TLS
   exporter — libadb issue #40), and generate the self-signed cert with
   BouncyCastle rather than hidden `android.sun.security.x509` classes.
-- **Pair once, in-app:** guided split-screen flow — deep-link to
-  Developer options (`ACTION_APPLICATION_DEVELOPMENT_SETTINGS`), user
-  opens “Pair device with pairing code” in Settings (dialog dies if
-  Settings is left), app auto-discovers the pairing port via mDNS and
-  the user types the 6-digit code into our UI. No public API can
-  trigger the pairing dialog or return the code (`MANAGE_DEBUGGING` is
+- **Pair once, in-app:** tapping **Find pairing port** asks for
+  notification permission (Android 13+), then deep-links straight to
+  Developer options (`ACTION_APPLICATION_DEVELOPMENT_SETTINGS`) while
+  discovering the pairing port via mDNS (with a fresh-loopback-listener
+  fallback for ROMs that hide our own adbd record). The user opens
+  “Pair device with pairing code” in Settings (dialog dies if Settings
+  is left), pulls down the high-importance “KF32 FPV pairing”
+  notification and types the 6-digit code into its RemoteInput action,
+  so pairing happens without leaving Settings. The in-app code field
+  remains the split-screen fallback. No public API can trigger the
+  pairing dialog or return the code (`MANAGE_DEBUGGING` is
   signature|privileged; verified in AOSP `AdbService`).
 - **Persist + self-grant:** store the generated RSA keypair/cert in
   app-private storage (keyed at generation; `adbd` remembers the public
