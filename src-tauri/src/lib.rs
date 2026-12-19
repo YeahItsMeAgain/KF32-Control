@@ -969,7 +969,7 @@ async fn adb_discover_pairing_port(
             &app,
             "discoverPairingPort",
             json!({}),
-            60,
+            120,
         )
         .await
         {
@@ -1099,6 +1099,23 @@ async fn open_wireless_debugging_settings(app: AppHandle) -> Result<Value, Strin
     {
         match android_net::android::call::<Value>(&app, "openWirelessDebuggingSettings", json!({}))
             .await
+        {
+            Ok(v) => Ok(v),
+            Err(e) => Err(format!("plugin error: {e}")),
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        Err("Android-only feature.".to_string())
+    }
+}
+
+#[tauri::command]
+async fn open_notification_settings(app: AppHandle) -> Result<Value, String> {
+    #[cfg(target_os = "android")]
+    {
+        match android_net::android::call::<Value>(&app, "openNotificationSettings", json!({})).await
         {
             Ok(v) => Ok(v),
             Err(e) => Err(format!("plugin error: {e}")),
@@ -1272,6 +1289,7 @@ pub fn run() {
             adb_pair,
             adb_enable_dual_now,
             open_wireless_debugging_settings,
+            open_notification_settings,
             dual_wifi_guidance,
             diagnostics_text,
             diagnostics_share,

@@ -384,6 +384,7 @@ class NetPlugin(private val activity: Activity) : Plugin(activity) {
         val o = JSObject()
         o.put("port", -1)
         o.put("notificationPosted", false)
+        o.put("notificationsBlocked", false)
         o.put(
           "detail",
           "Wireless debugging pairing needs Android 11 (API 30) or newer; this device " +
@@ -393,29 +394,36 @@ class NetPlugin(private val activity: Activity) : Plugin(activity) {
         resolveOnUi(invoke, o)
         return@executeAdb
       }
+      val ctx = activity.applicationContext
+      // 90s: the pairing dialog has to be opened in Settings after this
+      // button is tapped (leaving the app kills the dialog otherwise), and
+      // walking through Developer options takes a little time.
       val port = AdbMdnsDiscover.discoverPort(
-        activity.applicationContext, AdbMdnsDiscover.TYPE_PAIRING, 20_000,
+        ctx, AdbMdnsDiscover.TYPE_PAIRING, 90_000,
       )
       var notificationPosted = false
-      var blockedByPermission = false
+      var blockReason: String? = null
       if (port > 0) {
         // Hand the port to PairCodeReceiver before posting (static + prefs,
         // so it survives even if this process is recreated by the broadcast).
-        PairingNotifications.storePort(activity.applicationContext, port)
-        blockedByPermission = !PairingNotifications.notificationsGranted(activity.applicationContext)
-        if (!blockedByPermission) {
-          notificationPosted = PairingNotifications.postPairingPrompt(activity.applicationContext, port)
+        PairingNotifications.storePort(ctx, port)
+        PairingNotifications.ensureChannel(ctx)
+        blockReason = PairingNotifications.notificationsBlockReason(ctx)
+        if (blockReason == null) {
+          notificationPosted = PairingNotifications.postPairingPrompt(ctx, port)
+          if (!notificationPosted) blockReason = "the pairing notification could not be posted"
         }
       }
       val o = JSObject()
       o.put("port", port)
       o.put("notificationPosted", notificationPosted)
+      o.put("notificationsBlocked", blockReason != null)
       o.put(
         "detail",
         when {
-          port <= 0 -> "No pairing service found in 20s. Enable Wireless Debugging and keep the pairing dialog open, then retry."
-          notificationPosted -> "Pairing port $port found. Open \"Pair device with pairing code\" in Settings, then pull down the notification shade and type its 6-digit code into the \"KF32 FPV pairing\" notification - you never leave the Settings dialog. The in-app code field below still works as a fallback."
-          blockedByPermission -> "Pairing port $port found, but the notification permission is needed to enter the code from the notification without leaving Settings. Grant Notifications for KF32 FPV, then tap Find pairing port again - or keep the Settings dialog open and enter its code below."
+          port <= 0 -> "No pairing service found in 90s. Tap Find pairing port, then immediately open Developer options -> Wireless debugging -> Pair device with pairing code and keep that dialog open."
+          notificationPosted -> "Pairing port $port found. The KF32 FPV pairing notification is posted - open Developer options -> Wireless debugging -> Pair device with pairing code, pull down the notification shade and tap Enter pairing code to type its 6-digit code without leaving Settings."
+          blockReason != null -> "Pairing port $port found, but $blockReason. Allow notifications for KF32 FPV (tap Allow notifications), then tap Find pairing port again - or use split-screen and enter the code below."
           else -> "Pairing port $port found, but the pairing notification could not be posted. Enter the code below while the Settings pairing dialog stays open (split-screen if needed)."
         },
       )
@@ -604,6 +612,46 @@ class NetPlugin(private val activity: Activity) : Plugin(activity) {
   }
 
   @Command
+  fun openNotificationSettings(invoke: Invoke) {
+    try {
+      val intent = if (Build.VERSION.SDK_INT >= 26) {
+        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+          putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName)
+        }
+      } else {
+        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+          data = android.net.Uri.parse("package:${activity.packageName}")
+        }
+      }
+      intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      activity.startActivity(intent)
+    } catch (t: Throwable) {
+      try {
+        activity.startActivity(
+          Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = android.net.Uri.parse("package:${activity.packageName}")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+          }
+        )
+      } catch (t2: Throwable) {
+        Log.e("KF32Net", "could not open notification settings", t2)
+        rejectOnUi(
+          invoke,
+          "Could not open notification settings: ${t2.javaClass.simpleName}: ${t2.message}",
+        )
+        return
+      }
+    }
+    val o = JSObject()
+    o.put("opened", true)
+    try {
+      invoke.resolve(o)
+    } catch (t: Throwable) {
+      Log.e("KF32Net", "openNotificationSettings resolve failed", t)
+    }
+  }
+
+  @Command
   fun openWirelessDebuggingSettings(invoke: Invoke) {
     try {
       val intent = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).apply {
@@ -645,7 +693,12 @@ class NetPlugin(private val activity: Activity) : Plugin(activity) {
  */
 object PairingNotifications {
   private const val TAG = "KF32Net"
-  const val CHANNEL_ID = "kf32-pairing"
+  // v2: IMPORTANCE_HIGH so the prompt actually appears (heads-up/at least in
+  // the normal notification list, not collapsed under "Silent"). Android
+  // channel importance is immutable once created, so the old low channel id
+  // must not be reused.
+  const val CHANNEL_ID = "kf32-pairing-v2"
+  private const val LEGACY_CHANNEL_ID = "kf32-pairing"
   const val NOTIFICATION_ID = 4215
   const val ACTION_PAIR_CODE = "io.github.yeahitsmeagain.kf32fpv.PAIR_CODE"
   const val KEY_CODE = "pair_code"
@@ -656,13 +709,41 @@ object PairingNotifications {
 
   fun notificationsGranted(context: Context): Boolean =
     try {
-      Build.VERSION.SDK_INT < 33 ||
+      (Build.VERSION.SDK_INT < 33 ||
         context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
-          PackageManager.PERMISSION_GRANTED
+          PackageManager.PERMISSION_GRANTED) &&
+        (context.getSystemService(NotificationManager::class.java)?.areNotificationsEnabled() ?: false)
     } catch (t: Throwable) {
       Log.w(TAG, "notificationsGranted failed: ${t.javaClass.simpleName}: ${t.message}")
       false
     }
+
+  /** Human-readable reason when pairing notifications cannot be displayed. */
+  fun notificationsBlockReason(context: Context): String? {
+    try {
+      if (Build.VERSION.SDK_INT >= 33 &&
+        context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+          PackageManager.PERMISSION_GRANTED
+      ) {
+        return "the notification permission is not granted"
+      }
+      val nm = context.getSystemService(NotificationManager::class.java)
+        ?: return "the system notification service is unavailable"
+      if (!nm.areNotificationsEnabled()) {
+        return "notifications are turned off for KF32 FPV in system settings"
+      }
+      if (Build.VERSION.SDK_INT >= 26) {
+        val channel = nm.getNotificationChannel(CHANNEL_ID)
+        if (channel != null && channel.importance == NotificationManager.IMPORTANCE_NONE) {
+          return "the KF32 FPV pairing notification channel is blocked"
+        }
+      }
+    } catch (t: Throwable) {
+      Log.w(TAG, "notificationsBlockReason failed: ${t.javaClass.simpleName}: ${t.message}")
+      return "the notification state could not be checked"
+    }
+    return null
+  }
 
   /** Port handoff for PairCodeReceiver: static field first, prefs as the durable copy. */
   fun storePort(context: Context, port: Int) {
@@ -692,10 +773,18 @@ object PairingNotifications {
     try {
       val nm = context.getSystemService(NotificationManager::class.java) ?: return
       nm.createNotificationChannel(
-        NotificationChannel(CHANNEL_ID, "Pairing", NotificationManager.IMPORTANCE_LOW).apply {
+        NotificationChannel(CHANNEL_ID, "Pairing", NotificationManager.IMPORTANCE_HIGH).apply {
           description = "Enter the wireless-debugging pairing code without leaving Settings"
+          lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+          enableVibration(true)
+          setShowBadge(true)
         },
       )
+      try {
+        nm.deleteNotificationChannel(LEGACY_CHANNEL_ID)
+      } catch (t: Throwable) {
+        Log.w(TAG, "deleting legacy pairing channel failed: ${t.javaClass.simpleName}: ${t.message}")
+      }
     } catch (t: Throwable) {
       Log.w(TAG, "pairing channel creation failed: ${t.javaClass.simpleName}: ${t.message}")
     }
@@ -706,6 +795,11 @@ object PairingNotifications {
     storePort(context, port)
     return try {
       ensureChannel(context)
+      val blockReason = notificationsBlockReason(context)
+      if (blockReason != null) {
+        Log.w(TAG, "not posting pairing prompt: $blockReason")
+        return false
+      }
       // androidx RemoteInput: matches NotificationCompat.Action's expectation
       // (it bridges to the framework RemoteInput on API 20+ at build time).
       val remoteInput = androidx.core.app.RemoteInput.Builder(KEY_CODE)
@@ -719,6 +813,17 @@ object PairingNotifications {
         PendingIntent.FLAG_UPDATE_CURRENT
       }
       val pending = PendingIntent.getBroadcast(context.applicationContext, 0, intent, flags)
+      val contentIntent = Intent(context, MainActivity::class.java).apply {
+        addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+      }
+      val contentFlags = if (Build.VERSION.SDK_INT >= 31) {
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+      } else {
+        PendingIntent.FLAG_UPDATE_CURRENT
+      }
+      val contentPending = PendingIntent.getActivity(
+        context.applicationContext, 1, contentIntent, contentFlags,
+      )
       val action = NotificationCompat.Action.Builder(
         android.R.drawable.ic_menu_edit, "Enter pairing code", pending,
       ).addRemoteInput(remoteInput).build()
@@ -726,14 +831,24 @@ object PairingNotifications {
       // does not exist below API 26 and would throw NoSuchMethodError there.
       val notif = NotificationCompat.Builder(context, CHANNEL_ID)
         .setContentTitle("KF32 FPV pairing")
-        .setContentText("Pairing port $port found - enter the code shown in the Wireless Debugging pairing dialog")
+        .setContentText("Pairing port $port found - tap Enter pairing code and type the 6-digit code from the Wireless Debugging pairing dialog")
+        .setStyle(
+          NotificationCompat.BigTextStyle().bigText(
+            "Pairing port $port found. Tap Enter pairing code below and type the 6-digit code shown in the Wireless Debugging pairing dialog. You stay in Settings."
+          )
+        )
         .setSmallIcon(android.R.drawable.ic_menu_edit)
-        .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+        .setPriority(NotificationCompat.PRIORITY_HIGH)
+        .setCategory(NotificationCompat.CATEGORY_REMINDER)
+        .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+        .setOngoing(true)
+        .setAutoCancel(false)
+        .setContentIntent(contentPending)
         .addAction(action)
         .build()
-      val nm = context.getSystemService(NotificationManager::class.java)
-      nm?.notify(NOTIFICATION_ID, notif)
-      nm != null
+      val nm = context.getSystemService(NotificationManager::class.java) ?: return false
+      nm.notify(NOTIFICATION_ID, notif)
+      true
     } catch (t: Throwable) {
       Log.e(TAG, "posting pairing notification failed", t)
       false
@@ -749,7 +864,10 @@ object PairingNotifications {
         .setContentText(text)
         .setStyle(NotificationCompat.BigTextStyle().bigText(text))
         .setSmallIcon(android.R.drawable.ic_menu_edit)
-        .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+        .setPriority(NotificationCompat.PRIORITY_HIGH)
+        .setCategory(NotificationCompat.CATEGORY_REMINDER)
+        .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+        .setAutoCancel(true)
         .build()
       context.getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION_ID, notif)
     } catch (t: Throwable) {

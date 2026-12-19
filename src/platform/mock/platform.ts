@@ -115,6 +115,8 @@ export function createMockPlatform(): Platform {
       return {
         port: 43421,
         detail: "Mock pairing port found. Keep the Settings pairing dialog open and enter its code below.",
+        notificationPosted: true,
+        notificationsBlocked: false,
       };
     },
     async pairAdb(port: number, code: string): Promise<PairingResult> {
@@ -142,6 +144,9 @@ export function createMockPlatform(): Platform {
     },
     async openWirelessDebuggingSettings(): Promise<void> {
       note("openWirelessDebuggingSettings (simulated no-op in browser)");
+    },
+    async openNotificationSettings(): Promise<void> {
+      note("openNotificationSettings (simulated no-op in browser)");
     },
     async startRelay(_host: string): Promise<string> {
       note(`startRelay host=${_host} (simulated, no video)`);

@@ -61,6 +61,10 @@ export interface AdbStatus {
 export interface PairingDiscovery {
   port: number;
   detail: string;
+  /** True when the high-priority pairing prompt notification was posted. */
+  notificationPosted?: boolean;
+  /** True when notifications/permission blocked posting the prompt. */
+  notificationsBlocked?: boolean;
 }
 
 export interface PairingResult {
@@ -116,6 +120,7 @@ export interface Platform {
   pairAdb(port: number, code: string): Promise<PairingResult>;
   enableDualWifi(): Promise<DualEnableResult>;
   openWirelessDebuggingSettings(): Promise<void>;
+  openNotificationSettings(): Promise<void>;
   // --- video relay ---
   startRelay(host: string): Promise<string>;
   stopRelay(): Promise<void>;

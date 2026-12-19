@@ -92,7 +92,7 @@ export function createTauriPlatform(invoke: InvokeFn): Platform {
     async discoverPairingPort(): Promise<PairingDiscovery> {
       return withTimeout(
         invoke<PairingDiscovery>("adb_discover_pairing_port"),
-        45_000,
+        110_000,
         "Finding the pairing port",
       );
     },
@@ -118,6 +118,13 @@ export function createTauriPlatform(invoke: InvokeFn): Platform {
         invoke("open_wireless_debugging_settings"),
         10_000,
         "Opening Developer options",
+      );
+    },
+    async openNotificationSettings(): Promise<void> {
+      await withTimeout(
+        invoke("open_notification_settings"),
+        10_000,
+        "Opening notification settings",
       );
     },
     async startRelay(host: string): Promise<string> {

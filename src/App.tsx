@@ -73,6 +73,7 @@ export default function App() {
   // One self-ADB operation at a time: the native plugin serializes on a
   // single executor, and stacked taps would queue minutes-long retries.
   const [adbBusy, setAdbBusy] = useState<string | null>(null);
+  const [notifBlocked, setNotifBlocked] = useState(false);
   const [sharingDiag, setSharingDiag] = useState(false);
 
   const axesRef = useRef({ throttle: 0, steer: 0, buttons: 0 });
@@ -187,12 +188,17 @@ export default function App() {
       const d = await platform.discoverPairingPort();
       setPairPort(d.port > 0 ? d.port : null);
       if (d.port > 0) setPairCode(""); // a fresh dialog means a fresh code
+      setNotifBlocked(d.notificationsBlocked === true);
       setDualMsg(d.detail);
       void platform
-        .logDiagnostic("adb_discover", `port=${d.port}`)
+        .logDiagnostic(
+          "adb_discover",
+          `port=${d.port} notificationPosted=${d.notificationPosted === true} notificationsBlocked=${d.notificationsBlocked === true}`,
+        )
         .catch(() => undefined);
     } catch (e) {
       setPairPort(null);
+      setNotifBlocked(false);
       adbFail("Finding the pairing port", e);
     } finally {
       setAdbBusy(null);
@@ -269,6 +275,20 @@ export default function App() {
       await platform.openWirelessDebuggingSettings();
     } catch (e) {
       adbFail("Opening Developer options", e);
+    }
+  };
+
+  const openNotifSettings = async () => {
+    try {
+      await platform.openNotificationSettings();
+      setDualMsg(
+        "Notification settings opened. Allow notifications for KF32 FPV, then return and tap Find pairing port again.",
+      );
+      void platform
+        .logDiagnostic("adb_open_notification_settings", "opened")
+        .catch(() => undefined);
+    } catch (e) {
+      adbFail("Opening notification settings", e);
     }
   };
 
@@ -961,17 +981,26 @@ export default function App() {
                 onClick={() => void runAdbDiscover()}
               >
                 {adbBusy === "discover"
-                  ? "Finding…"
+                  ? "Finding… (90s)"
                   : `1. Find pairing port${pairPort ? ` (${pairPort})` : ""}`}
               </button>
               <button className="chip-btn" onClick={() => void openDevOptions()}>
                 Developer options
               </button>
+              {notifBlocked && (
+                <button className="chip-btn" onClick={() => void openNotifSettings()}>
+                  Allow notifications
+                </button>
+              )}
             </div>
             <p className="hint">
-              Open Developer options → Wireless debugging → “Pair device with
-              pairing code” and keep that dialog open, then enter its 6-digit
-              code here:
+              Tap <strong>Find pairing port</strong> first (it searches for 90 s),
+              then immediately open <strong>Developer options → Wireless
+              debugging → “Pair device with pairing code”</strong>. Keep that
+              dialog open, pull down the notification shade and tap{" "}
+              <strong>Enter pairing code</strong> in the “KF32 FPV pairing”
+              notification — typing it there lets you stay in Settings. The
+              code field below is the split-screen fallback:
             </p>
             <div className="cmd-row">
               <input
@@ -1025,7 +1054,7 @@ export default function App() {
       )}
 
       <footer className="footer">
-        KF32 FPV v0.6.2 · open-source driving app · see docs/PROTOCOL.md
+        KF32 FPV v0.6.3 · open-source driving app · see docs/PROTOCOL.md
       </footer>
     </div>
   );
