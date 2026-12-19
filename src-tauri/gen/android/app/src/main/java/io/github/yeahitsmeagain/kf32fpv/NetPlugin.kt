@@ -417,6 +417,11 @@ class NetPlugin(private val activity: Activity) : Plugin(activity) {
         resolveOnUi(invoke, o)
         return@executeAdb
       }
+      // Post the guidance notification before leaving the app: the pairing
+      // service only exists while "Pair device with pairing code" is open, so
+      // until then there is no port to put in the prompt. Without this the
+      // user lands in Settings with no notification and no visible next step.
+      PairingNotifications.postWaitingPrompt(ctx)
       // Bring up Developer options while discovery is starting so the user
       // lands straight on the Settings flow instead of watching "Finding..."
       // in the app and racing the 90s window.
@@ -444,6 +449,12 @@ class NetPlugin(private val activity: Activity) : Plugin(activity) {
           notificationPosted = PairingNotifications.postPairingPrompt(ctx, port)
           if (!notificationPosted) blockReason = "the pairing notification could not be posted"
         }
+      } else {
+        // Replace the waiting notification so it doesn't stay stuck forever.
+        PairingNotifications.postOutcome(
+          ctx,
+          "No pairing service found in 90s. Open KF32 FPV Diagnostics, tap Find pairing port again, then tap \"Pair device with pairing code\" in Wireless debugging.",
+        )
       }
       val o = JSObject()
       o.put("port", port)
@@ -844,6 +855,56 @@ object PairingNotifications {
       }
     } catch (t: Throwable) {
       Log.w(TAG, "pairing channel creation failed: ${t.javaClass.simpleName}: ${t.message}")
+    }
+  }
+
+  /**
+   * Immediate notification shown when discovery starts, before the pairing
+   * port exists. Tells the user the exact next step in Settings and keeps the
+   * notification in the shade so it can later be replaced in place by the
+   * RemoteInput prompt. Returns false when posting failed.
+   */
+  fun postWaitingPrompt(context: Context): Boolean {
+    return try {
+      ensureChannel(context)
+      val blockReason = notificationsBlockReason(context)
+      if (blockReason != null) {
+        Log.w(TAG, "not posting waiting pairing prompt: $blockReason")
+        return false
+      }
+      val contentIntent = Intent(context, MainActivity::class.java).apply {
+        addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+      }
+      val contentFlags = if (Build.VERSION.SDK_INT >= 31) {
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+      } else {
+        PendingIntent.FLAG_UPDATE_CURRENT
+      }
+      val contentPending = PendingIntent.getActivity(
+        context.applicationContext, 1, contentIntent, contentFlags,
+      )
+      val notif = NotificationCompat.Builder(context, CHANNEL_ID)
+        .setContentTitle("KF32 FPV pairing")
+        .setContentText("In Wireless debugging tap \"Pair device with pairing code\" - waiting for the port…")
+        .setStyle(
+          NotificationCompat.BigTextStyle().bigText(
+            "Tap \"Pair device with pairing code\" in Wireless debugging and keep that dialog open. This notification will change to \"Enter pairing code\" as soon as the port is found."
+          )
+        )
+        .setSmallIcon(android.R.drawable.ic_menu_edit)
+        .setPriority(NotificationCompat.PRIORITY_HIGH)
+        .setCategory(NotificationCompat.CATEGORY_REMINDER)
+        .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+        .setOngoing(true)
+        .setAutoCancel(false)
+        .setContentIntent(contentPending)
+        .build()
+      val nm = context.getSystemService(NotificationManager::class.java) ?: return false
+      nm.notify(NOTIFICATION_ID, notif)
+      true
+    } catch (t: Throwable) {
+      Log.e(TAG, "posting waiting pairing notification failed", t)
+      false
     }
   }
 

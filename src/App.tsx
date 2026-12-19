@@ -1010,12 +1010,13 @@ export default function App() {
             </div>
             <p className="hint">
               Tap <strong>Find pairing port</strong> — it opens{" "}
-              <strong>Developer options</strong> automatically and searches for
-              90 s. Open <strong>Wireless debugging → “Pair device with pairing
-              code”</strong>, keep that dialog open, pull down the notification
-              shade and tap <strong>Enter pairing code</strong> in the “KF32 FPV
-              pairing” notification — typing it there lets you stay in Settings.
-              The code field below is the split-screen fallback:
+              <strong>Developer options</strong> automatically, posts a
+              guidance notification right away and searches for 90 s. Open{" "}
+              <strong>Wireless debugging → “Pair device with pairing code”</strong>,
+              keep that dialog open, pull down the notification shade and tap{" "}
+              <strong>Enter pairing code</strong> in the “KF32 FPV pairing”
+              notification — typing it there lets you stay in Settings. The
+              code field below is the split-screen fallback:
             </p>
             <div className="cmd-row">
               <input

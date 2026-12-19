@@ -66,6 +66,8 @@ is proven, but we implement it with a library instead of copying it:
   Developer options (`ACTION_APPLICATION_DEVELOPMENT_SETTINGS`) while
   discovering the pairing port via mDNS, validating that the advertised
   port actually accepts loopback connections (stale records are ignored).
+  A guidance notification is posted before leaving the app and is
+  replaced with the RemoteInput action once the port is found.
   The user opens
   “Pair device with pairing code” in Settings (dialog dies if Settings
   is left), pulls down the high-importance “KF32 FPV pairing”
