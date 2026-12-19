@@ -64,7 +64,8 @@ is proven, but we implement it with a library instead of copying it:
 - **Pair once, in-app:** tapping **Find pairing port** asks for
   notification permission (Android 13+), then deep-links straight to
   Developer options (`ACTION_APPLICATION_DEVELOPMENT_SETTINGS`) while
-  discovering the pairing port via mDNS, validating that the advertised
+  discovering the pairing port via mDNS (`resolveService`, with fast
+  retries on failure), validating that the advertised
   port actually accepts loopback connections (stale records are ignored).
   A guidance notification is posted before leaving the app and is
   replaced with the RemoteInput action once the port is found.

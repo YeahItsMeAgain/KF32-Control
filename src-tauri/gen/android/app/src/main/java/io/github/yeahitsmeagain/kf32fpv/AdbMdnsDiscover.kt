@@ -10,10 +10,10 @@ import java.net.Inet6Address
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.Socket
-import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -25,7 +25,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * RejectedExecutionException after teardown, IllegalArgumentException from
  * double registration), and a failure here must surface as "no port found"
  * in the UI, not as a dead process. Late/duplicate callbacks after a result
- * was accepted are harmless (first valid port wins, latch is idempotent).
+ * was accepted are harmless (first valid port wins).
  */
 object AdbMdnsDiscover {
 
@@ -96,76 +96,159 @@ object AdbMdnsDiscover {
 
     val port = AtomicInteger(-1)
     val latch = CountDownLatch(1)
-    val callbacks = Collections.synchronizedList(mutableListOf<NsdManager.ServiceInfoCallback>())
+    val restartRequested = AtomicBoolean(false)
+    val discoveryActive = AtomicBoolean(false)
+    // Verification (TCP probe) runs here so NSD callback threads are never
+    // blocked; resolveService also runs serialized because concurrent NSD
+    // resolves fail with FAILED_ALREADY_ACTIVE on some Android versions.
     val executor = Executors.newSingleThreadExecutor()
+    val resolveLock = Any()
+    val resolveQueue = ArrayDeque<NsdServiceInfo>()
+    var resolving = false
 
-    fun consider(info: NsdServiceInfo) {
+    fun requestRestart(reason: String) {
       if (port.get() > 0) return
-      val p = accept(info) ?: return
+      Log.w(TAG, "mDNS $serviceType: $reason; restarting discovery")
+      restartRequested.set(true)
+    }
+
+    fun handleResolved(resolved: NsdServiceInfo) {
+      if (port.get() > 0) return
+      val p = accept(resolved) ?: run {
+        requestRestart("resolved service was not this device")
+        return
+      }
       if (verifyLoopback && !isLoopbackPortOpen(p)) {
-        Log.w(TAG, "ignoring mDNS $serviceType port $p: 127.0.0.1:$p refused connection (stale/closed service)")
+        requestRestart("127.0.0.1:$p refused connection (stale/closed service)")
         return
       }
       if (port.compareAndSet(-1, p)) latch.countDown()
     }
 
-    val listener = object : NsdManager.DiscoveryListener {
-      override fun onDiscoveryStarted(type: String?) {}
-      override fun onDiscoveryStopped(type: String?) {}
-      override fun onStartDiscoveryFailed(type: String?, errorCode: Int) {
-        Log.w(TAG, "NSD start discovery failed code=$errorCode type=$type")
-        latch.countDown()
+    lateinit var listener: NsdManager.DiscoveryListener
+
+    lateinit var finishResolve: () -> Unit
+    lateinit var resolveNext: (NsdServiceInfo) -> Unit
+    finishResolve = {
+      val next: NsdServiceInfo? = synchronized(resolveLock) {
+        if (resolveQueue.isEmpty()) {
+          resolving = false
+          null
+        } else {
+          resolveQueue.removeFirst()
+        }
       }
-      override fun onStopDiscoveryFailed(type: String?, errorCode: Int) {}
+      if (next != null) resolveNext(next)
+    }
+    resolveNext = { info ->
+      @Suppress("DEPRECATION")
+      try {
+        nsd.resolveService(info, object : NsdManager.ResolveListener {
+          override fun onResolveFailed(failed: NsdServiceInfo?, code: Int) {
+            Log.w(TAG, "NSD resolve failed code=$code")
+            finishResolve()
+            requestRestart("resolve failed code=$code")
+          }
+
+          override fun onServiceResolved(resolved: NsdServiceInfo) {
+            finishResolve()
+            executor.execute {
+              try {
+                handleResolved(resolved)
+              } catch (t: Throwable) {
+                Log.w(TAG, "resolved handling failed: ${t.javaClass.simpleName}: ${t.message}")
+              }
+            }
+          }
+        })
+      } catch (t: Throwable) {
+        Log.w(TAG, "resolveService failed: ${t.javaClass.simpleName}: ${t.message}")
+        finishResolve()
+        requestRestart("resolveService threw")
+      }
+    }
+
+    fun enqueueResolve(info: NsdServiceInfo) {
+      val start: Boolean
+      synchronized(resolveLock) {
+        if (resolving) {
+          resolveQueue.addLast(info)
+          start = false
+        } else {
+          resolving = true
+          start = true
+        }
+      }
+      if (start) resolveNext(info)
+    }
+
+    listener = object : NsdManager.DiscoveryListener {
+      override fun onDiscoveryStarted(type: String?) {
+        discoveryActive.set(true)
+      }
+
+      override fun onDiscoveryStopped(type: String?) {
+        discoveryActive.set(false)
+      }
+
+      override fun onStartDiscoveryFailed(type: String?, errorCode: Int) {
+        discoveryActive.set(false)
+        Log.w(TAG, "NSD start discovery failed code=$errorCode type=$type")
+        requestRestart("start discovery failed code=$errorCode")
+      }
+
+      override fun onStopDiscoveryFailed(type: String?, errorCode: Int) {
+        discoveryActive.set(false)
+        Log.w(TAG, "NSD stop discovery failed code=$errorCode type=$type")
+      }
 
       override fun onServiceFound(info: NsdServiceInfo) {
         if (port.get() > 0) return
-        if (Build.VERSION.SDK_INT >= 31) {
-          val cb = object : NsdManager.ServiceInfoCallback {
-            override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {
-              Log.w(TAG, "NSD service-info registration failed code=$errorCode")
-            }
-            override fun onServiceInfoCallbackUnregistered() {}
-            override fun onServiceLost() {}
-            override fun onServiceUpdated(updated: NsdServiceInfo) {
-              consider(updated)
-            }
-          }
-          callbacks.add(cb)
-          try {
-            nsd.registerServiceInfoCallback(info, executor, cb)
-          } catch (t: Throwable) {
-            // Keep searching: another matched service may still resolve, and a
-            // failed registration must not abort the whole discovery.
-            Log.w(TAG, "registerServiceInfoCallback failed: ${t.javaClass.simpleName}: ${t.message}")
-          }
-        } else {
-          @Suppress("DEPRECATION")
-          try {
-            nsd.resolveService(info, object : NsdManager.ResolveListener {
-              override fun onResolveFailed(info: NsdServiceInfo?, code: Int) {
-                Log.w(TAG, "NSD resolve failed code=$code")
-              }
-              override fun onServiceResolved(resolved: NsdServiceInfo) {
-                consider(resolved)
-              }
-            })
-          } catch (t: Throwable) {
-            Log.w(TAG, "resolveService failed: ${t.javaClass.simpleName}: ${t.message}")
-          }
-        }
+        enqueueResolve(info)
       }
 
       override fun onServiceLost(info: NsdServiceInfo?) {}
     }
 
+    fun startDiscovery() {
+      try {
+        nsd.discoverServices(serviceType, NsdManager.PROTOCOL_DNS_SD, listener)
+        discoveryActive.set(true)
+      } catch (t: Throwable) {
+        discoveryActive.set(false)
+        Log.w(TAG, "discovery start failed: ${t.javaClass.simpleName}: ${t.message}")
+        requestRestart("discovery start threw")
+      }
+    }
+
     try {
-      nsd.discoverServices(serviceType, NsdManager.PROTOCOL_DNS_SD, listener)
+      startDiscovery()
       val deadline = System.currentTimeMillis() + timeoutMs
+      var lastRestartAt = 0L
       while (port.get() <= 0 && !shouldStop()) {
         val left = deadline - System.currentTimeMillis()
         if (left <= 0) break
-        if (latch.await(minOf(left, 1000L), TimeUnit.MILLISECONDS)) break
+        if (latch.await(minOf(left, 100L), TimeUnit.MILLISECONDS)) break
+        if (port.get() > 0) break
+        if (restartRequested.getAndSet(false)) {
+          val now = System.currentTimeMillis()
+          if (now - lastRestartAt < 600L) {
+            restartRequested.set(true)
+          } else {
+            lastRestartAt = now
+            try {
+              if (discoveryActive.get()) nsd.stopServiceDiscovery(listener)
+            } catch (t: Throwable) { /* already stopped */ }
+            discoveryActive.set(false)
+            try {
+              Thread.sleep(80)
+            } catch (e: InterruptedException) {
+              Thread.currentThread().interrupt()
+              break
+            }
+            if (port.get() <= 0 && !shouldStop()) startDiscovery()
+          }
+        }
       }
     } catch (e: InterruptedException) {
       Thread.currentThread().interrupt()
@@ -173,11 +256,6 @@ object AdbMdnsDiscover {
       Log.w(TAG, "discovery failed: ${t.javaClass.simpleName}: ${t.message}")
     } finally {
       try { nsd.stopServiceDiscovery(listener) } catch (t: Throwable) { /* already stopped */ }
-      synchronized(callbacks) {
-        for (cb in callbacks) {
-          try { nsd.unregisterServiceInfoCallback(cb) } catch (t: Throwable) { /* best effort */ }
-        }
-      }
       try { executor.shutdownNow() } catch (t: Throwable) { /* best effort */ }
       try {
         if (multicast?.isHeld == true) multicast.release()

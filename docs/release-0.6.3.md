@@ -37,6 +37,11 @@ Self-ADB pairing notification and discovery flow fix.
   accepts a loopback connection before posting the notification, so a
   stale/closed record can no longer produce a wrong port and
   `ECONNREFUSED` at pairing time.
+- **Pairing port found near-instantly:** discovery resolves the
+  `_adb-tls-pairing._tcp` service directly and retries failed resolves
+  every 0.6 s, instead of using the slow/stalling
+  `registerServiceInfoCallback` path on Android 12+ that could sit on
+  “Finding…” for much of the 90 s window.
 - **Returning from Settings refreshes status:** paired-key and
   secure-settings grant status update when the app becomes visible
   again after pairing from the notification.
