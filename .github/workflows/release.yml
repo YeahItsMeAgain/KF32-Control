@@ -134,6 +134,7 @@ jobs:
             gh release edit "$TAG" \
               --repo "${{ github.repository }}" \
               --title "KF32 FPV ${VERSION}" \
+              --draft=false \
               $NOTES_FLAG \
               --latest
           else
