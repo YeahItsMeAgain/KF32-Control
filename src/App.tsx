@@ -1014,9 +1014,12 @@ export default function App() {
               guidance notification right away and searches for 90 s. Open{" "}
               <strong>Wireless debugging → “Pair device with pairing code”</strong>,
               keep that dialog open, pull down the notification shade and tap{" "}
-              <strong>Enter pairing code</strong> in the “KF32 FPV pairing”
-              notification — typing it there lets you stay in Settings. The
-              code field below is the split-screen fallback:
+              <strong>Enter port &amp; code</strong> in the “KF32 FPV pairing”
+              notification — enter the port from <strong>IP address &amp; Port</strong>{" "}
+              and the 6-digit <strong>Wi-Fi pairing code</strong> to pair without
+              waiting for discovery or leaving Settings (once the port is found,
+              leaving the port field blank uses it). The port/code fields below
+              are the split-screen fallback:
             </p>
             <div className="cmd-row">
               <input

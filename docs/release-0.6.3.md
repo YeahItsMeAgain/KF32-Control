@@ -21,11 +21,19 @@ Self-ADB pairing notification and discovery flow fix.
   the notification permission prompt is answered, the app now opens
   **Developer options** automatically and runs discovery while you
   navigate to **Wireless debugging → “Pair device with pairing code”**.
-- **Guidance notification appears immediately:** the “KF32 FPV pairing”
-  notification now shows up as soon as discovery starts, telling you to
-  tap **“Pair device with pairing code”** in Wireless debugging, then
-  replaces itself with the **Enter pairing code** action once the port
-  is found (or an error if the 90 s window expires). Previously nothing
+- **Guidance notification appears immediately and can pair right away:**
+  the “KF32 FPV pairing” notification now shows up as soon as discovery
+  starts, telling you to tap **“Pair device with pairing code”** in
+  Wireless debugging. It already has an **Enter port & code** action with
+  two RemoteInput fields, so you can enter the pairing port (from
+  **IP address & Port**) and the 6-digit **Wi-Fi pairing code** shown in
+  that dialog and pair immediately, without waiting for auto-discovery.
+  Once discovery finds the port, the notification updates with the
+  discovered port (leave the port field blank to use it, or edit it) and
+  still accepts the 6-digit code; an error is shown if the 90 s window
+  expires. Invalid port/code, pairing failures, and success are reported
+  in the same notification, and a submitted manual attempt stops
+  discovery so the outcome is not overwritten. Previously nothing
   appeared until the pairing dialog opened, leaving the Settings screen
   with no visible next step.
 - **Notification permission is awaited first:** the 90 s discovery and

@@ -67,16 +67,20 @@ is proven, but we implement it with a library instead of copying it:
   discovering the pairing port via mDNS (`resolveService`, with fast
   retries on failure), validating that the advertised
   port actually accepts loopback connections (stale records are ignored).
-  A guidance notification is posted before leaving the app and is
-  replaced with the RemoteInput action once the port is found.
-  The user opens
-  “Pair device with pairing code” in Settings (dialog dies if Settings
-  is left), pulls down the high-importance “KF32 FPV pairing”
-  notification and types the 6-digit code into its RemoteInput action,
-  so pairing happens without leaving Settings. The in-app code field
-  remains the split-screen fallback. No public API can trigger the
-  pairing dialog or return the code (`MANAGE_DEBUGGING` is
-  signature|privileged; verified in AOSP `AdbService`).
+  A guidance notification is posted before leaving the app with an
+  **Enter port & code** action (two RemoteInput fields for the pairing
+  port and 6-digit code), so the user can pair immediately with the
+  values shown in the Settings dialog without waiting for discovery.
+  Auto-discovery keeps running and replaces the notification text with
+  the discovered port (the port field becomes optional when left blank,
+  or can be edited to another port). The user opens “Pair device with
+  pairing code” in Settings (dialog dies if Settings is left), pulls
+  down the high-importance “KF32 FPV pairing” notification and enters
+  the pairing port and 6-digit “Wi-Fi pairing code” into its
+  RemoteInput fields, so pairing happens without leaving Settings. The
+  in-app port/code fields remain the split-screen fallback. No public API
+  can trigger the pairing dialog or return the code (`MANAGE_DEBUGGING`
+  is signature|privileged; verified in AOSP `AdbService`).
 - **Persist + self-grant:** store the generated RSA keypair/cert in
   app-private storage (keyed at generation; `adbd` remembers the public
   key, so later connects need no code). From the first shell session

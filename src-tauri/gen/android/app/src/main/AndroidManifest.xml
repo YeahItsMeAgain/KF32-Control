@@ -58,8 +58,8 @@
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
             </intent-filter>
         </receiver>
-        <!-- Pairing code typed into the pairing notification's RemoteInput
-             action; only our own PendingIntent can reach it. -->
+        <!-- Pairing port/code typed into the pairing notification's
+             RemoteInput actions; only our own PendingIntent can reach it. -->
         <receiver
             android:name=".PairCodeReceiver"
             android:exported="false" />
