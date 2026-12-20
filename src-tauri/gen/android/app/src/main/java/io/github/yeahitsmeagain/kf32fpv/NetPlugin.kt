@@ -790,6 +790,8 @@ object PairingNotifications {
   private const val LEGACY_CHANNEL_ID = "kf32-pairing"
   const val NOTIFICATION_ID = 4215
   const val ACTION_PAIR_CODE = "io.github.yeahitsmeagain.kf32fpv.PAIR_CODE"
+  const val KEY_INPUT = "pair_input"
+  // Legacy two-field keys from earlier builds; still accepted by the receiver.
   const val KEY_PORT = "pair_port"
   const val KEY_CODE = "pair_code"
   private const val PREFS_NAME = "kf32-pairing-prefs"
@@ -903,22 +905,13 @@ object PairingNotifications {
   }
 
   /**
-   * One "Enter port & code" action with two free-form RemoteInputs. Both the
-   * initial guidance prompt and the discovered-port prompt use it, so the
-   * user can always enter a port and 6-digit code straight from the
-   * notification (multiple RemoteInputs need distinct result keys).
+   * One "Enter port & code" action with a single free-form RemoteInput.
+   * Some OEM shades (HyperOS/MIUI) render only one inline field per action,
+   * so the port and code share one field ("38287 646596") instead of two.
    */
-  private fun buildPairAction(
-    context: Context,
-    portLabel: String,
-    codeLabel: String,
-  ): NotificationCompat.Action {
-    val portInput = androidx.core.app.RemoteInput.Builder(KEY_PORT)
-      .setLabel(portLabel)
-      .setAllowFreeFormInput(true)
-      .build()
-    val codeInput = androidx.core.app.RemoteInput.Builder(KEY_CODE)
-      .setLabel(codeLabel)
+  private fun buildPairAction(context: Context, inputLabel: String): NotificationCompat.Action {
+    val input = androidx.core.app.RemoteInput.Builder(KEY_INPUT)
+      .setLabel(inputLabel)
       .setAllowFreeFormInput(true)
       .build()
     val intent = Intent(context, PairCodeReceiver::class.java).setAction(ACTION_PAIR_CODE)
@@ -933,8 +926,7 @@ object PairingNotifications {
     return NotificationCompat.Action.Builder(
       android.R.drawable.ic_menu_edit, "Enter port & code", pending,
     )
-      .addRemoteInput(portInput)
-      .addRemoteInput(codeInput)
+      .addRemoteInput(input)
       .build()
   }
 
@@ -967,19 +959,16 @@ object PairingNotifications {
         Log.w(TAG, "not posting waiting pairing prompt: $blockReason")
         return false
       }
-      val action = buildPairAction(
-        context,
-        "Pairing port (from IP address & Port)",
-        "Wi-Fi pairing code",
-      )
+      val action = buildPairAction(context, "Port + 6-digit code (e.g. 38287 646596)")
       val notif = NotificationCompat.Builder(context, CHANNEL_ID)
         .setContentTitle("KF32 FPV pairing")
-        .setContentText("Tap Enter port & code and enter the port and 6-digit code from the Settings pairing dialog")
+        .setContentText("Tap Enter port & code and enter the port and 6-digit code, e.g. 38287 646596")
         .setStyle(
           NotificationCompat.BigTextStyle().bigText(
             "In Wireless debugging tap \"Pair device with pairing code\" and keep that dialog open. " +
-              "Tap Enter port & code below and type the port number from \"IP address & Port\" " +
-              "and the 6-digit \"Wi-Fi pairing code\". Auto-discovery keeps running in the background.",
+              "Tap Enter port & code below and type the port number from \"IP address & Port\" followed " +
+              "by the 6-digit \"Wi-Fi pairing code\" (e.g. 38287 646596). If auto-discovery already " +
+              "found the port, enter just the 6-digit code.",
           )
         )
         .setSmallIcon(android.R.drawable.ic_menu_edit)
@@ -1010,21 +999,17 @@ object PairingNotifications {
         Log.w(TAG, "not posting pairing prompt: $blockReason")
         return false
       }
-      val action = buildPairAction(
-        context,
-        "Pairing port (blank = $port)",
-        "6-digit pairing code",
-      )
+      val action = buildPairAction(context, "6-digit code or port + code (e.g. $port 646596)")
       // NotificationCompat: the framework Builder(String channelId) constructor
       // does not exist below API 26 and would throw NoSuchMethodError there.
       val notif = NotificationCompat.Builder(context, CHANNEL_ID)
         .setContentTitle("KF32 FPV pairing")
-        .setContentText("Pairing port $port found - tap Enter port & code and type the 6-digit code (leave port blank to use $port)")
+        .setContentText("Pairing port $port found - tap Enter port & code and type the 6-digit code")
         .setStyle(
           NotificationCompat.BigTextStyle().bigText(
             "Pairing port $port found. Tap Enter port & code below and type the 6-digit code shown " +
-              "in the Wireless Debugging pairing dialog. Leave the port field blank to use $port, " +
-              "or enter another port from \"IP address & Port\". You stay in Settings.",
+              "in the Wireless Debugging pairing dialog, or type the port from \"IP address & Port\" " +
+              "followed by the 6-digit code (e.g. $port 646596). You stay in Settings.",
           )
         )
         .setSmallIcon(android.R.drawable.ic_menu_edit)
@@ -1068,18 +1053,14 @@ object PairingNotifications {
 
 /**
  * Receives the port and code typed into the pairing notification's
- * RemoteInput actions (explicit intent from our own PendingIntent only;
+ * RemoteInput action (explicit intent from our own PendingIntent only;
  * exported=false) and pairs via AdbSelfClient on a background thread, then
- * reports back into the same notification. The port field wins when filled;
- * an empty port falls back to the auto-discovered port.
+ * reports back into the same notification. The single input accepts
+ * "38287 646596", a pasted "192.168.31.80:38287 646596", or just the
+ * 6-digit code when the port was auto-discovered.
  */
 class PairCodeReceiver : BroadcastReceiver() {
-  private fun parsePort(raw: String): Int? {
-    // Accept a bare port or the full "IP:port" text copied from Settings.
-    val tail = raw.trim().substringAfterLast(':').trim()
-    if (tail.isEmpty() || tail.length > 5 || tail.any { !it.isDigit() }) return null
-    return tail.toIntOrNull()?.takeIf { it in 1..65535 }
-  }
+  private val ipPortPrefix = Regex("""\b\d{1,3}(?:\.\d{1,3}){3}\s*:\s*""")
 
   override fun onReceive(context: Context, intent: Intent) {
     if (intent.action != null && intent.action != PairingNotifications.ACTION_PAIR_CODE) return
@@ -1090,38 +1071,54 @@ class PairCodeReceiver : BroadcastReceiver() {
       Log.w("KF32Net", "extracting pairing input failed: ${t.javaClass.simpleName}: ${t.message}")
       null
     }
-    val rawPort = results?.getCharSequence(PairingNotifications.KEY_PORT)?.toString()
-    val rawCode = results?.getCharSequence(PairingNotifications.KEY_CODE)?.toString()
-    // Tolerate spaces/dashes from on-screen entry; adbd wants the bare digits.
-    val code = rawCode.orEmpty().filter { it.isDigit() }
-    if (code.length != 6) {
-      PairingNotifications.postOutcome(
-        ctx,
-        "The pairing code must be exactly 6 digits. Open KF32 FPV Diagnostics and tap Find pairing port again, then enter the pairing port and 6-digit code in the notification (or use the in-app fields).",
-      )
-      return
+    val combined = results?.getCharSequence(PairingNotifications.KEY_INPUT)?.toString()
+    val raw = if (!combined.isNullOrBlank()) {
+      combined
+    } else {
+      // Compatibility with notifications posted by the earlier two-field build.
+      val legacyPort = results?.getCharSequence(PairingNotifications.KEY_PORT)?.toString().orEmpty()
+      val legacyCode = results?.getCharSequence(PairingNotifications.KEY_CODE)?.toString().orEmpty()
+      listOf(legacyPort, legacyCode).filter { it.isNotBlank() }.joinToString(" ")
     }
-    val portText = rawPort.orEmpty().trim()
-    val port = if (portText.isEmpty()) {
+    // Drop any pasted IPv4: prefix so only the port and code digits remain;
+    // tolerate spaces/dashes from on-screen entry (adbd wants bare digits).
+    val digits = raw.replace(ipPortPrefix, " ").filter { it.isDigit() }
+    val code: String
+    val enteredPort: Int?
+    when {
+      digits.length == 6 -> {
+        code = digits
+        enteredPort = null
+      }
+      digits.length in 7..11 -> {
+        code = digits.takeLast(6)
+        enteredPort = digits.dropLast(6).toIntOrNull()?.takeIf { it in 1..65535 }
+        if (enteredPort == null) {
+          PairingNotifications.postOutcome(
+            ctx,
+            "Invalid pairing port. Enter the port from \"IP address & Port\" followed by the 6-digit code, e.g. 38287 646596. To use the auto-discovered port, enter just the 6-digit code.",
+          )
+          return
+        }
+      }
+      else -> {
+        PairingNotifications.postOutcome(
+          ctx,
+          "Enter the pairing port from \"IP address & Port\" followed by the 6-digit pairing code, e.g. 38287 646596. To use the auto-discovered port, enter just the 6-digit code.",
+        )
+        return
+      }
+    }
+    val port = enteredPort ?: run {
       val stored = PairingNotifications.storedPort(ctx)
       if (stored !in 1..65535) {
         PairingNotifications.postOutcome(
           ctx,
-          "Pairing port is missing. Open KF32 FPV Diagnostics and tap Find pairing port again, then enter both the port from \"IP address & Port\" and the 6-digit code in the notification (or use the in-app fields).",
+          "Pairing port is missing. Enter the port from \"IP address & Port\" followed by the 6-digit code, e.g. 38287 646596.",
         )
         return
       }
       stored
-    } else {
-      val parsed = parsePort(portText)
-      if (parsed == null) {
-        PairingNotifications.postOutcome(
-          ctx,
-          "Invalid pairing port. Enter the port number (1-65535) from \"IP address & Port\" in the Settings pairing dialog. Open KF32 FPV Diagnostics, tap Find pairing port again, then retry in the notification.",
-        )
-        return
-      }
-      parsed
     }
     // Valid port+code submitted: stop discovery and prevent it from
     // overwriting the pairing status/outcome notification.

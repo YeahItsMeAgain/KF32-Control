@@ -1016,10 +1016,11 @@ export default function App() {
               keep that dialog open, pull down the notification shade and tap{" "}
               <strong>Enter port &amp; code</strong> in the “KF32 FPV pairing”
               notification — enter the port from <strong>IP address &amp; Port</strong>{" "}
-              and the 6-digit <strong>Wi-Fi pairing code</strong> to pair without
-              waiting for discovery or leaving Settings (once the port is found,
-              leaving the port field blank uses it). The port/code fields below
-              are the split-screen fallback:
+              followed by the 6-digit <strong>Wi-Fi pairing code</strong> (e.g.{" "}
+              <code>38287 646596</code>) to pair without waiting for discovery
+              or leaving Settings (once the port is found, just the 6-digit
+              code is enough). The port/code fields below are the split-screen
+              fallback:
             </p>
             <div className="cmd-row">
               <input

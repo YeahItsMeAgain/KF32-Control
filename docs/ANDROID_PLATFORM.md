@@ -68,16 +68,18 @@ is proven, but we implement it with a library instead of copying it:
   retries on failure), validating that the advertised
   port actually accepts loopback connections (stale records are ignored).
   A guidance notification is posted before leaving the app with an
-  **Enter port & code** action (two RemoteInput fields for the pairing
-  port and 6-digit code), so the user can pair immediately with the
-  values shown in the Settings dialog without waiting for discovery.
-  Auto-discovery keeps running and replaces the notification text with
-  the discovered port (the port field becomes optional when left blank,
-  or can be edited to another port). The user opens “Pair device with
-  pairing code” in Settings (dialog dies if Settings is left), pulls
-  down the high-importance “KF32 FPV pairing” notification and enters
-  the pairing port and 6-digit “Wi-Fi pairing code” into its
-  RemoteInput fields, so pairing happens without leaving Settings. The
+  **Enter port & code** action containing one RemoteInput field (some
+  OEM shades like HyperOS render only one inline field per action), so
+  the pairing port and 6-digit code are entered together, e.g.
+  `38287 646596` (or paste `192.168.31.80:38287 646596`), letting the
+  user pair immediately with the values shown in the Settings dialog
+  without waiting for discovery. Auto-discovery keeps running and
+  replaces the notification text with the discovered port; then just
+  the 6-digit code is enough, or a different port can be typed before
+  it. The user opens “Pair device with pairing code” in Settings
+  (dialog dies if Settings is left), pulls down the high-importance
+  “KF32 FPV pairing” notification and enters the values into its
+  RemoteInput field, so pairing happens without leaving Settings. The
   in-app port/code fields remain the split-screen fallback. No public API
   can trigger the pairing dialog or return the code (`MANAGE_DEBUGGING`
   is signature|privileged; verified in AOSP `AdbService`).
